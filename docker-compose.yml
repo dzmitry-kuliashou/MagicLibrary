@@ -28,6 +28,18 @@ services:
     profiles:
       - magic_library_api
 
+  frontend:
+    build:
+      context: ./src/frontend
+      dockerfile: Dockerfile
+    ports:
+      - "5000:8080"
+    volumes:
+      - ./src/frontend:/app
+      - /app/node_modules
+    profiles:
+      - magic_library_client
+
   postgres:
     image: pgvector/pgvector:pg17
     ports:

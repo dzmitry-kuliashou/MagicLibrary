@@ -146,6 +146,10 @@ CMakeLists.txt.user
 # Generated JSON file
 *.json
 !src/backend/MagicLibrary.Api/appsettings.json
+!src/frontend/**/*.json
+/src/frontend/node_modules/
+/src/frontend/dist/
+/src/frontend/*.tsbuildinfo
 
 # Generated XAML file
 *.g.i.cs

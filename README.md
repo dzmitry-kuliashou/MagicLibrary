@@ -1,6 +1,16 @@
 # MagicLibrary
 # MagicLibrary
 
+## Run the frontend
+
+From the repository root, start the frontend development server in its own container:
+
+```sh
+docker compose --profile magic_library_client up --build frontend
+```
+
+Open `http://localhost:5000`. Compose maps host port 5000 to container port 8080, where Vite listens. This command starts only the frontend service and does not start the API. The container serves the bind-mounted `src/frontend` files, so source changes appear through Vite hot reload without rebuilding the image; dependencies stay inside the container. Press `Ctrl+C` to stop the server.
+
 ## Run the API and PostgreSQL with Docker Compose
 
 From the repository root, start the API and pgvector database with:
