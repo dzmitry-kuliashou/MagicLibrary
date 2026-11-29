@@ -38,6 +38,7 @@ public sealed class ListBooksQueryHandlerTests
             item =>
             {
                 Assert.Equal(books[0].Id, item.Id);
+                Assert.Equal(books[0].SourceFileName, item.FileName);
                 Assert.Equal(books[0].Title, item.Title);
                 Assert.Equal(books[0].Author, item.Author);
                 Assert.Equal(books[0].IndexingStatus.ToString(), item.IndexingStatus);
@@ -45,6 +46,7 @@ public sealed class ListBooksQueryHandlerTests
             item =>
             {
                 Assert.Equal(books[1].Id, item.Id);
+                Assert.Equal(books[1].SourceFileName, item.FileName);
                 Assert.Equal(books[1].Title, item.Title);
                 Assert.Equal(books[1].Author, item.Author);
                 Assert.Equal(books[1].IndexingStatus.ToString(), item.IndexingStatus);

@@ -30,6 +30,7 @@ public sealed class ListBooksQueryHandler(IBookReadRepository bookReadRepository
             Items = books
                 .Select(book => new BookResponse(
                     book.Id,
+                    book.SourceFileName,
                     book.Title,
                     book.Author,
                     book.IndexingStatus.ToString()))

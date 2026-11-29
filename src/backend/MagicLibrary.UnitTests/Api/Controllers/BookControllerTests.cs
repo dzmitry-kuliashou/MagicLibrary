@@ -66,6 +66,7 @@ public sealed class BookControllerTests
         var response = Assert.IsType<OkObjectResult>(result);
         var responseBody = Assert.IsType<BookResponse>(response.Value);
         Assert.Equal(book.Id, responseBody.Id);
+        Assert.Equal(book.SourceFileName, responseBody.FileName);
         Assert.Equal(book.Title, responseBody.Title);
         Assert.Equal(book.Author, responseBody.Author);
         Assert.Equal(book.IndexingStatus.ToString(), responseBody.IndexingStatus);

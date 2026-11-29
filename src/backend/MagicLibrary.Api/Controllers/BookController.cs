@@ -32,6 +32,7 @@ public sealed class BookController(ISender sender) : ControllerBase
         return result.ToActionResult(
             book => Ok(new BookResponse(
                 book.Id,
+                book.SourceFileName,
                 book.Title,
                 book.Author,
                 book.IndexingStatus.ToString())));
@@ -71,6 +72,7 @@ public sealed class BookController(ISender sender) : ControllerBase
         return result.ToActionResult(
             book => Ok(new BookResponse(
                 book.Id,
+                book.SourceFileName,
                 book.Title,
                 book.Author,
                 book.IndexingStatus.ToString())));
