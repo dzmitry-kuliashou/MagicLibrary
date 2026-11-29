@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using ErrorOr;
-using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.Conversations;
 using MagicLibrary.Core.Aggregates;
 using Xunit;
@@ -40,8 +39,70 @@ public sealed class StreamedAiConversationTests
         Assert.Collection(
             events,
             streamEvent => Assert.Equal(new ChatStreamEvent.Status(conversationId), streamEvent),
-            streamEvent => Assert.Equal(new ChatStreamEvent.Text("Answer"), streamEvent),
-            streamEvent => Assert.Equal(new ChatStreamEvent.Text(" complete."), streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking("Answer"), streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking(" complete."), streamEvent),
+            streamEvent => Assert.IsType<ChatStreamEvent.Completed>(streamEvent));
+    }
+
+    [Fact]
+    public async Task StreamAsync_ThinkingDelimiterSplitAcrossDeltas_EmitsThinkingAndTextWithoutDelimiter()
+    {
+        var completedContent = string.Empty;
+        var events = new List<ChatStreamEvent>();
+        var streamedConversation = new TestStreamedAiConversation();
+
+        await foreach (var streamEvent in streamedConversation.Run(
+            Guid.NewGuid(),
+            GetDeltas("Thought </thi", "nk>Final answer"),
+            (content, _) =>
+            {
+                completedContent = content;
+                return Task.FromResult<ErrorOr<Conversation>>(CreateConversation());
+            },
+            (_, _) => throw new Xunit.Sdk.XunitException("The failure callback should not run."),
+            _ => throw new Xunit.Sdk.XunitException("The interruption callback should not run."),
+            CancellationToken.None))
+        {
+            events.Add(streamEvent);
+        }
+
+        Assert.Equal("Thought </think>Final answer", completedContent);
+        Assert.Collection(
+            events,
+            streamEvent => Assert.IsType<ChatStreamEvent.Status>(streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking("Thought "), streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Text("Final answer"), streamEvent),
+            streamEvent => Assert.IsType<ChatStreamEvent.Completed>(streamEvent));
+    }
+
+    [Fact]
+    public async Task StreamAsync_ThinkingDelimiterMissing_EmitsThinkingAndCompletesWithRawContent()
+    {
+        var completedContent = string.Empty;
+        var events = new List<ChatStreamEvent>();
+        var streamedConversation = new TestStreamedAiConversation();
+
+        await foreach (var streamEvent in streamedConversation.Run(
+            Guid.NewGuid(),
+            GetDeltas("Reasoning", " continues."),
+            (content, _) =>
+            {
+                completedContent = content;
+                return Task.FromResult<ErrorOr<Conversation>>(CreateConversation());
+            },
+            (_, _) => throw new Xunit.Sdk.XunitException("The failure callback should not run."),
+            _ => throw new Xunit.Sdk.XunitException("The interruption callback should not run."),
+            CancellationToken.None))
+        {
+            events.Add(streamEvent);
+        }
+
+        Assert.Equal("Reasoning continues.", completedContent);
+        Assert.Collection(
+            events,
+            streamEvent => Assert.IsType<ChatStreamEvent.Status>(streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking("Reasoning"), streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking(" continues."), streamEvent),
             streamEvent => Assert.IsType<ChatStreamEvent.Completed>(streamEvent));
     }
 
@@ -78,7 +139,7 @@ public sealed class StreamedAiConversationTests
         Assert.Collection(
             events,
             streamEvent => Assert.IsType<ChatStreamEvent.Status>(streamEvent),
-            streamEvent => Assert.Equal(new ChatStreamEvent.Text("Partial answer"), streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking("Partial answer"), streamEvent),
             streamEvent => Assert.Equal(new ChatStreamEvent.Error("Generation failed."), streamEvent));
     }
 
@@ -114,7 +175,7 @@ public sealed class StreamedAiConversationTests
             cancellationSource.Token))
         {
             events.Add(streamEvent);
-            if (streamEvent is ChatStreamEvent.Text)
+            if (streamEvent is ChatStreamEvent.Thinking)
             {
                 cancellationSource.Cancel();
             }
@@ -126,7 +187,7 @@ public sealed class StreamedAiConversationTests
         Assert.Collection(
             events,
             streamEvent => Assert.IsType<ChatStreamEvent.Status>(streamEvent),
-            streamEvent => Assert.Equal(new ChatStreamEvent.Text("Partial answer"), streamEvent));
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking("Partial answer"), streamEvent));
     }
 
     private sealed class TestStreamedAiConversation : StreamedAiConversation

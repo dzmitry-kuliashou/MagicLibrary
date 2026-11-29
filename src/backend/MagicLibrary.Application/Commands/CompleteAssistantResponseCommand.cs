@@ -1,4 +1,3 @@
-using System.Text.RegularExpressions;
 using ErrorOr;
 using FluentValidation;
 using MagicLibrary.Application.Errors;
@@ -23,9 +22,7 @@ public sealed class CompleteAssistantResponseCommandHandler(
     TimeProvider timeProvider)
     : IRequestHandler<CompleteAssistantResponseCommand, ErrorOr<Conversation>>
 {
-    private static readonly Regex ThinkingContentRegex = new(
-        @"<think\b[^>]*>.*?(?:</think\s*>|\z)",
-        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
+    private const string ThinkingEndMarker = "</think>";
 
     public async Task<ErrorOr<Conversation>> Handle(
         CompleteAssistantResponseCommand request,
@@ -61,6 +58,16 @@ public sealed class CompleteAssistantResponseCommandHandler(
         return await conversationWriteRepository.UpdateAsync(conversation, cancellationToken);
     }
 
-    private static string ClearThinkingContent(string? content) =>
-        content is null ? string.Empty : ThinkingContentRegex.Replace(content, string.Empty).Trim();
+    private static string ClearThinkingContent(string? content)
+    {
+        if (content is null)
+        {
+            return string.Empty;
+        }
+
+        var markerIndex = content.IndexOf(ThinkingEndMarker, StringComparison.OrdinalIgnoreCase);
+        return markerIndex < 0
+            ? content
+            : content[(markerIndex + ThinkingEndMarker.Length)..].Trim();
+    }
 }

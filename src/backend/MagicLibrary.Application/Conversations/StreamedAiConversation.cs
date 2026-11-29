@@ -1,13 +1,14 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using ErrorOr;
-using MagicLibrary.Application.Chat;
 using MagicLibrary.Core.Aggregates;
 
 namespace MagicLibrary.Application.Conversations;
 
 public abstract class StreamedAiConversation
 {
+    private const string ThinkingEndMarker = "</think>";
+
     protected async IAsyncEnumerable<ChatStreamEvent> StreamAsync(
         Guid conversationId,
         IAsyncEnumerable<string> deltas,
@@ -17,6 +18,8 @@ public abstract class StreamedAiConversation
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
         var responseContent = new StringBuilder();
+        var pendingThinkingContent = new StringBuilder();
+        var isThinking = true;
         var aiAgentTerminalStatusPersisted = false;
         Exception? generationError = null;
         var generationWasCancelled = false;
@@ -69,7 +72,39 @@ public abstract class StreamedAiConversation
                         }
 
                         responseContent.Append(delta);
-                        yield return new ChatStreamEvent.Text(delta);
+                        if (!isThinking)
+                        {
+                            yield return new ChatStreamEvent.Text(delta);
+                            continue;
+                        }
+
+                        pendingThinkingContent.Append(delta);
+                        var bufferedContent = pendingThinkingContent.ToString();
+                        var markerIndex = bufferedContent.IndexOf(ThinkingEndMarker, StringComparison.Ordinal);
+                        if (markerIndex >= 0)
+                        {
+                            if (markerIndex > 0)
+                            {
+                                yield return new ChatStreamEvent.Thinking(bufferedContent[..markerIndex]);
+                            }
+
+                            pendingThinkingContent.Clear();
+                            isThinking = false;
+                            var textContent = bufferedContent[(markerIndex + ThinkingEndMarker.Length)..];
+                            if (textContent.Length > 0)
+                            {
+                                yield return new ChatStreamEvent.Text(textContent);
+                            }
+
+                            continue;
+                        }
+
+                        var safeThinkingLength = bufferedContent.Length - GetPotentialMarkerSuffixLength(bufferedContent);
+                        if (safeThinkingLength > 0)
+                        {
+                            yield return new ChatStreamEvent.Thinking(bufferedContent[..safeThinkingLength]);
+                            pendingThinkingContent.Remove(0, safeThinkingLength);
+                        }
                     }
                 }
                 finally
@@ -106,6 +141,11 @@ public abstract class StreamedAiConversation
 
                 yield return new ChatStreamEvent.Error(errorMessage);
                 yield break;
+            }
+
+            if (isThinking && pendingThinkingContent.Length > 0)
+            {
+                yield return new ChatStreamEvent.Thinking(pendingThinkingContent.ToString());
             }
 
             ErrorOr<Conversation> successResult;
@@ -164,4 +204,18 @@ public abstract class StreamedAiConversation
 
     private static string FormatErrors(IEnumerable<Error> errors) =>
         string.Join(Environment.NewLine, errors.Select(error => error.Description));
+
+    private static int GetPotentialMarkerSuffixLength(string content)
+    {
+        var maxLength = Math.Min(content.Length, ThinkingEndMarker.Length - 1);
+        for (var length = maxLength; length > 0; length--)
+        {
+            if (content.EndsWith(ThinkingEndMarker[..length], StringComparison.Ordinal))
+            {
+                return length;
+            }
+        }
+
+        return 0;
+    }
 }

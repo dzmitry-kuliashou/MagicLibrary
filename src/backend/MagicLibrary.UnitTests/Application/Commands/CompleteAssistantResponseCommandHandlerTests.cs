@@ -63,6 +63,67 @@ public sealed class CompleteAssistantResponseCommandHandlerTests
     }
 
     [Fact]
+    public async Task Handle_ValidCommand_WithoutOpeningThinkTag_ClearsThinkingAndPersistsFinalContent()
+    {
+        const string finalContent = "The answer is in chapter 4.";
+        const string generatedContent = "Reasoning before the answer.</think>\n" + finalContent;
+        var createdAt = new DateTimeOffset(2026, 6, 7, 8, 9, 10, TimeSpan.Zero);
+        var conversation = Conversation.Create("Research", createdAt, "System instructions");
+        conversation.BeginAssistantResponse(createdAt.AddMinutes(1));
+        var readRepository = new Mock<IConversationReadRepository>();
+        readRepository
+            .Setup(repository => repository.GetByIdAsync(conversation.Id, CancellationToken.None))
+            .ReturnsAsync(conversation);
+        var writeRepository = new Mock<IConversationWriteRepository>();
+        writeRepository
+            .Setup(repository => repository.UpdateAsync(conversation, CancellationToken.None))
+            .Returns((Conversation updatedConversation, CancellationToken _) =>
+                Task.FromResult(updatedConversation));
+        var handler = new CompleteAssistantResponseCommandHandler(
+            new CompleteAssistantResponseCommandValidator(),
+            readRepository.Object,
+            writeRepository.Object,
+            TimeProvider.System);
+
+        var result = await handler.Handle(
+            new CompleteAssistantResponseCommand(conversation.Id, generatedContent, []),
+            CancellationToken.None);
+
+        Assert.False(result.IsError);
+        Assert.Equal(finalContent, result.Value.Messages[^1].Content);
+    }
+
+    [Fact]
+    public async Task Handle_ValidCommand_WithoutClosingThinkTag_PersistsFullContent()
+    {
+        const string generatedContent = "  <think>Reasoning continues without a closing marker.  ";
+        var createdAt = new DateTimeOffset(2026, 6, 7, 8, 9, 10, TimeSpan.Zero);
+        var conversation = Conversation.Create("Research", createdAt, "System instructions");
+        conversation.BeginAssistantResponse(createdAt.AddMinutes(1));
+        var readRepository = new Mock<IConversationReadRepository>();
+        readRepository
+            .Setup(repository => repository.GetByIdAsync(conversation.Id, CancellationToken.None))
+            .ReturnsAsync(conversation);
+        var writeRepository = new Mock<IConversationWriteRepository>();
+        writeRepository
+            .Setup(repository => repository.UpdateAsync(conversation, CancellationToken.None))
+            .Returns((Conversation updatedConversation, CancellationToken _) =>
+                Task.FromResult(updatedConversation));
+        var handler = new CompleteAssistantResponseCommandHandler(
+            new CompleteAssistantResponseCommandValidator(),
+            readRepository.Object,
+            writeRepository.Object,
+            TimeProvider.System);
+
+        var result = await handler.Handle(
+            new CompleteAssistantResponseCommand(conversation.Id, generatedContent, []),
+            CancellationToken.None);
+
+        Assert.False(result.IsError);
+        Assert.Equal(generatedContent, result.Value.Messages[^1].Content);
+    }
+
+    [Fact]
     public async Task Handle_LastMessageNotAssistantPending_ReturnsConflictWithoutPersisting()
     {
         var createdAt = new DateTimeOffset(2026, 6, 7, 8, 9, 10, TimeSpan.Zero);

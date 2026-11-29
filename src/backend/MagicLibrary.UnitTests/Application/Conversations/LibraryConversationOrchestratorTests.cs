@@ -113,7 +113,7 @@ public sealed class LibraryConversationOrchestratorTests
                 Assert.Equal(question, message.Content);
             });
         Assert.Equal(new ChatStreamEvent.Status(conversation.Id), events[0]);
-        Assert.Contains(new ChatStreamEvent.Text(answer), events);
+        Assert.Contains(new ChatStreamEvent.Thinking(answer), events);
         Assert.IsType<ChatStreamEvent.Completed>(events[^1]);
         fixture.Sender.Verify(
             service => service.Send(
@@ -347,8 +347,8 @@ public sealed class LibraryConversationOrchestratorTests
         Assert.Collection(
             events,
             streamEvent => Assert.IsType<ChatStreamEvent.Status>(streamEvent),
-            streamEvent => Assert.Equal(new ChatStreamEvent.Text(firstDelta), streamEvent),
-            streamEvent => Assert.Equal(new ChatStreamEvent.Text(secondDelta), streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking(firstDelta), streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking(secondDelta), streamEvent),
             streamEvent => Assert.IsType<ChatStreamEvent.Completed>(streamEvent));
         Assert.Equal(requestedBookId, fixture.ChatAgent.RequestedBookId);
     }
@@ -413,7 +413,7 @@ public sealed class LibraryConversationOrchestratorTests
         Assert.Collection(
             events,
             streamEvent => Assert.IsType<ChatStreamEvent.Status>(streamEvent),
-            streamEvent => Assert.Equal(new ChatStreamEvent.Text(partialAnswer), streamEvent),
+            streamEvent => Assert.Equal(new ChatStreamEvent.Thinking(partialAnswer), streamEvent),
             streamEvent => Assert.Equal(new ChatStreamEvent.Error(failureMessage), streamEvent));
         fixture.Sender.Verify(
             service => service.Send(

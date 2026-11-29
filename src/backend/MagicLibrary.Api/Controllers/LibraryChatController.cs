@@ -1,6 +1,5 @@
 using System.Text.Json;
 using MagicLibrary.Api.Results;
-using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.Commands;
 using MagicLibrary.Application.Conversations;
 using MagicLibrary.Contract.Requests;
@@ -32,6 +31,8 @@ public sealed class LibraryChatController(
             {
                 ChatStreamEvent.Status status =>
                     ("status", JsonSerializer.Serialize(new { conversationId = status.ConversationId })),
+                ChatStreamEvent.Thinking thinking =>
+                    ("thinking", JsonSerializer.Serialize(new { delta = thinking.Delta })),
                 ChatStreamEvent.Text text =>
                     ("text", JsonSerializer.Serialize(new { delta = text.Delta })),
                 ChatStreamEvent.Completed =>

@@ -8,6 +8,8 @@ public abstract record ChatStreamEvent
 
     public sealed record Status(Guid ConversationId) : ChatStreamEvent;
 
+    public sealed record Thinking(string Delta) : ChatStreamEvent;
+
     public sealed record Text(string Delta) : ChatStreamEvent;
 
     public sealed record Completed : ChatStreamEvent;

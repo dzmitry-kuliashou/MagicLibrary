@@ -1,7 +1,6 @@
 using System.Text;
 using ErrorOr;
 using MagicLibrary.Api.Controllers;
-using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.Commands;
 using MagicLibrary.Application.Conversations;
 using MagicLibrary.Application.Errors;
@@ -59,6 +58,36 @@ public sealed class LibraryChatControllerTests
             yield return new ChatStreamEvent.Text("Answer");
             await Task.Yield();
             yield return new ChatStreamEvent.Completed();
+        }
+    }
+
+    [Fact]
+    public async Task Post_ThinkingEvent_StreamsThinkingAndTextSseEvents()
+    {
+        var conversationId = Guid.NewGuid();
+        using var cancellationSource = new CancellationTokenSource();
+        Controller.HttpContext.RequestAborted = cancellationSource.Token;
+        Orchestrator
+            .Setup(service => service.StreamAsync(
+                It.Is<LibraryChatCommand>(command => command.ConversationId == conversationId),
+                cancellationSource.Token))
+            .ReturnsAsync(ErrorOrFactory.From(GetEvents()));
+
+        var result = await Controller.Post(new LibraryChatRequest(conversationId, "Question"));
+
+        Assert.IsType<EmptyResult>(result);
+        var responseBody = Encoding.UTF8.GetString(ResponseBody.ToArray());
+        Assert.Equal(
+            "event: thinking\ndata: {\"delta\":\"Reasoning\"}\n\n" +
+            "event: text\ndata: {\"delta\":\"Answer\"}\n\n",
+            responseBody);
+        Assert.DoesNotContain("</think>", responseBody, StringComparison.Ordinal);
+
+        async IAsyncEnumerable<ChatStreamEvent> GetEvents()
+        {
+            yield return new ChatStreamEvent.Thinking("Reasoning");
+            await Task.Yield();
+            yield return new ChatStreamEvent.Text("Answer");
         }
     }
 
