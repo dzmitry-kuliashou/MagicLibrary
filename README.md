@@ -3,13 +3,15 @@
 
 ## Run the frontend
 
-From the repository root, start the frontend development server in its own container:
+From the repository root, start the frontend and API together:
 
 ```sh
-docker compose --profile magic_library_client up --build frontend
+docker compose --profile magic_library_client --profile magic_library_api up --build frontend api
 ```
 
-Open `http://localhost:5000`. Compose maps host port 5000 to container port 8080, where Vite listens. This command starts only the frontend service and does not start the API. The container serves the bind-mounted `src/frontend` files, so source changes appear through Vite hot reload without rebuilding the image; dependencies stay inside the container. Press `Ctrl+C` to stop the server.
+Open `http://localhost:5000`. Compose maps host port 5000 to container port 8080, where Vite listens. Vite proxies `/books` and `/librarychat` to `http://api:8080` inside the Compose network, so browser requests remain same-origin. The container serves the bind-mounted `src/frontend` files, so source changes appear through Vite hot reload without rebuilding the image; dependencies stay inside the container. Press `Ctrl+C` to stop the services.
+
+To run Vite on the host instead, start the API with the command in [Run the API and PostgreSQL with Docker Compose](#run-the-api-and-postgresql-with-docker-compose), then run `npm run dev` from `src/frontend`. The proxy defaults to `http://localhost:5100`; set `VITE_API_BASE_URL` before starting Vite to use a different backend target.
 
 ## Run the API and PostgreSQL with Docker Compose
 
