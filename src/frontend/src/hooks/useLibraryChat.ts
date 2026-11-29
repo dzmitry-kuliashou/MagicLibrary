@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from "react";
+import {
+  getConversation,
+  type Conversation,
+} from "../api/conversationsApi";
 import { streamLibraryChat } from "../api/libraryChatApi";
 
 export interface LibraryChatMessage {
@@ -8,16 +12,39 @@ export interface LibraryChatMessage {
 }
 
 const UNKNOWN_ERROR_MESSAGE = "An unexpected error occurred while sending the message.";
+const UNKNOWN_CONVERSATION_ERROR_MESSAGE =
+  "An unexpected error occurred while loading the conversation.";
+
+function toLibraryChatMessages(conversation: Conversation): LibraryChatMessage[] {
+  return conversation.messages.flatMap((message, index) => {
+    const role = message.role.toLowerCase();
+    if (role === "system" || message.content.length === 0) {
+      return [];
+    }
+
+    if (role !== "user" && role !== "assistant") {
+      throw new Error(`Unsupported conversation message role: ${message.role}.`);
+    }
+
+    return [{
+      id: `${conversation.id}-${index}`,
+      role,
+      content: message.content,
+    }];
+  });
+}
 
 export function useLibraryChat() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<LibraryChatMessage[]>([]);
   const [thinking, setThinking] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isLoadingConversation, setIsLoadingConversation] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const conversationIdRef = useRef<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const isProcessingRef = useRef(false);
+  const isLoadingConversationRef = useRef(false);
   const requestIdRef = useRef(0);
 
   const startNewSession = () => {
@@ -26,11 +53,60 @@ export function useLibraryChat() {
     controllerRef.current = null;
     conversationIdRef.current = null;
     isProcessingRef.current = false;
+    isLoadingConversationRef.current = false;
     setConversationId(null);
     setMessages([]);
     setThinking("");
     setIsProcessing(false);
+    setIsLoadingConversation(false);
     setError(null);
+  };
+
+  const loadConversation = async (conversationId: string): Promise<void> => {
+    const requestId = ++requestIdRef.current;
+    controllerRef.current?.abort();
+    const controller = new AbortController();
+    controllerRef.current = controller;
+    isProcessingRef.current = false;
+    setIsProcessing(false);
+    isLoadingConversationRef.current = true;
+    setIsLoadingConversation(true);
+    setThinking("");
+    setError(null);
+
+    try {
+      const conversation = await getConversation(conversationId, controller.signal);
+      if (requestId !== requestIdRef.current || controller.signal.aborted) {
+        return;
+      }
+
+      if (conversation.id !== conversationId) {
+        throw new Error("The requested conversation could not be loaded.");
+      }
+
+      if (conversation.bookId !== null) {
+        throw new Error("Only library-wide conversations can be opened here.");
+      }
+
+      const restoredMessages = toLibraryChatMessages(conversation);
+      conversationIdRef.current = conversation.id;
+      setConversationId(conversation.id);
+      setMessages(restoredMessages);
+    } catch (cause: unknown) {
+      if (requestId === requestIdRef.current && !controller.signal.aborted) {
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : UNKNOWN_CONVERSATION_ERROR_MESSAGE,
+        );
+      }
+    } finally {
+      if (requestId === requestIdRef.current) {
+        controllerRef.current = null;
+        isLoadingConversationRef.current = false;
+        setIsLoadingConversation(false);
+      }
+    }
   };
 
   const sendMessage = async (
@@ -38,7 +114,11 @@ export function useLibraryChat() {
     onAccepted: () => void,
   ): Promise<void> => {
     const trimmedMessage = message.trim();
-    if (trimmedMessage.length === 0 || isProcessingRef.current) {
+    if (
+      trimmedMessage.length === 0 ||
+      isProcessingRef.current ||
+      isLoadingConversationRef.current
+    ) {
       return;
     }
 
@@ -160,8 +240,10 @@ export function useLibraryChat() {
     messages,
     thinking,
     isProcessing,
+    isLoadingConversation,
     error,
     sendMessage,
+    loadConversation,
     startNewSession,
   };
 }

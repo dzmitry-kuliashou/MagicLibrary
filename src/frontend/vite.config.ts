@@ -17,6 +17,10 @@ export default defineConfig(({ mode }) => {
           target: apiBaseUrl,
           changeOrigin: true,
         },
+        "/conversations": {
+          target: apiBaseUrl,
+          changeOrigin: true,
+        },
       },
     },
   };

@@ -9,21 +9,37 @@ import {
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
-import { useLibraryChat } from "../hooks/useLibraryChat";
+import type { LibraryChatMessage } from "../hooks/useLibraryChat";
 
-export function LibraryChatPanel() {
-  const {
-    messages,
-    thinking,
-    isProcessing,
-    error,
-    sendMessage,
-    startNewSession,
-  } = useLibraryChat();
+interface LibraryChatPanelProps {
+  messages: LibraryChatMessage[];
+  thinking: string;
+  isProcessing: boolean;
+  isLoadingConversation: boolean;
+  error: string | null;
+  sendMessage: (
+    message: string,
+    onAccepted: () => void,
+  ) => Promise<void>;
+  startNewSession: () => void;
+  onActivity: () => void;
+}
+
+export function LibraryChatPanel({
+  messages,
+  thinking,
+  isProcessing,
+  isLoadingConversation,
+  error,
+  sendMessage,
+  startNewSession,
+  onActivity,
+}: LibraryChatPanelProps) {
   const [draft, setDraft] = useState("");
   const thinkingViewportRef = useRef<HTMLDivElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
   const shouldAutoScrollThinkingRef = useRef(true);
+  const isBusy = isProcessing || isLoadingConversation;
 
   useEffect(() => {
     if (thinking.length === 0) {
@@ -42,11 +58,14 @@ export function LibraryChatPanel() {
   }, [messages]);
 
   const submitMessage = () => {
-    if (draft.trim().length === 0 || isProcessing) {
+    if (draft.trim().length === 0 || isBusy) {
       return;
     }
 
-    void sendMessage(draft, () => setDraft(""));
+    void sendMessage(draft, () => {
+      setDraft("");
+      onActivity();
+    });
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -82,7 +101,11 @@ export function LibraryChatPanel() {
   };
 
   return (
-    <section className="chat-panel" aria-labelledby="library-chat-heading">
+    <section
+      className="chat-panel"
+      aria-labelledby="library-chat-heading"
+      aria-busy={isBusy}
+    >
       <Group justify="space-between" align="flex-start">
         <div>
           <h2 id="library-chat-heading">Library chat</h2>
@@ -94,6 +117,12 @@ export function LibraryChatPanel() {
           New session
         </Button>
       </Group>
+
+      {isLoadingConversation && (
+        <Text size="sm" c="dimmed" role="status">
+          Loading conversation...
+        </Text>
+      )}
 
       <div
         ref={messagesViewportRef}
@@ -160,7 +189,7 @@ export function LibraryChatPanel() {
           value={draft}
           onChange={(event) => setDraft(event.currentTarget.value)}
           onKeyDown={handleInputKeyDown}
-          disabled={isProcessing}
+          disabled={isBusy}
           autosize
           minRows={2}
           maxRows={6}
@@ -168,9 +197,13 @@ export function LibraryChatPanel() {
         <Group justify="flex-end">
           <Button
             type="submit"
-            disabled={isProcessing || draft.trim().length === 0}
+            disabled={isBusy || draft.trim().length === 0}
           >
-            {isProcessing ? "Sending..." : "Send"}
+            {isProcessing
+              ? "Sending..."
+              : isLoadingConversation
+                ? "Loading..."
+                : "Send"}
           </Button>
         </Group>
       </form>

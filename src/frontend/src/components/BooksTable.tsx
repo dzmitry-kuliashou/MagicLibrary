@@ -36,7 +36,7 @@ export function BooksTable({
         <Text c="dimmed">No books found.</Text>
       ) : (
         <>
-          <Table.ScrollContainer minWidth={560}>
+          <Table.ScrollContainer className="books-table-scroll" minWidth={560}>
             <Table striped highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
