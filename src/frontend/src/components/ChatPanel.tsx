@@ -11,7 +11,8 @@ import type { FormEvent, KeyboardEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import type { LibraryChatMessage } from "../hooks/useLibraryChat";
 
-interface LibraryChatPanelProps {
+interface ChatPanelProps {
+  scope?: "library" | "book";
   messages: LibraryChatMessage[];
   thinking: string;
   isProcessing: boolean;
@@ -25,7 +26,8 @@ interface LibraryChatPanelProps {
   onActivity: () => void;
 }
 
-export function LibraryChatPanel({
+export function ChatPanel({
+  scope = "library",
   messages,
   thinking,
   isProcessing,
@@ -34,7 +36,9 @@ export function LibraryChatPanel({
   sendMessage,
   startNewSession,
   onActivity,
-}: LibraryChatPanelProps) {
+}: ChatPanelProps) {
+  const isBookScope = scope === "book";
+  const headingId = isBookScope ? "book-chat-heading" : "library-chat-heading";
   const [draft, setDraft] = useState("");
   const thinkingViewportRef = useRef<HTMLDivElement>(null);
   const messagesViewportRef = useRef<HTMLDivElement>(null);
@@ -103,14 +107,16 @@ export function LibraryChatPanel({
   return (
     <section
       className="chat-panel"
-      aria-labelledby="library-chat-heading"
+      aria-labelledby={headingId}
       aria-busy={isBusy}
     >
       <Group justify="space-between" align="flex-start">
         <div>
-          <h2 id="library-chat-heading">Library chat</h2>
+          <h2 id={headingId}>{isBookScope ? "Book chat" : "Library chat"}</h2>
           <Text size="sm" c="dimmed">
-            Ask questions across your book library.
+            {isBookScope
+              ? "Ask questions about this book."
+              : "Ask questions across your book library."}
           </Text>
         </div>
         <Button variant="default" onClick={handleNewSession}>
@@ -185,7 +191,11 @@ export function LibraryChatPanel({
       <form className="chat-composer" onSubmit={handleSubmit}>
         <Textarea
           label="Message"
-          placeholder="Ask a question about your library..."
+          placeholder={
+            isBookScope
+              ? "Ask a question about this book..."
+              : "Ask a question about your library..."
+          }
           value={draft}
           onChange={(event) => setDraft(event.currentTarget.value)}
           onKeyDown={handleInputKeyDown}

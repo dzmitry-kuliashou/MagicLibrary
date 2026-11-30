@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import {
   listBooks,
   type Book,
@@ -9,10 +10,29 @@ const DEFAULT_PAGE_SIZE = 10;
 const UNKNOWN_ERROR_MESSAGE = "An unexpected error occurred while loading books.";
 
 export function useBooks(pageSize = DEFAULT_PAGE_SIZE) {
-  const [page, setPage] = useState(0);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedPage = searchParams.get("page");
+  const parsedPage = requestedPage === null ? 0 : Number(requestedPage);
+  const page =
+    Number.isSafeInteger(parsedPage) && parsedPage >= 0 ? parsedPage : 0;
   const [response, setResponse] = useState<PaginatedBooksResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const setPage = useCallback(
+    (nextPage: number) => {
+      setSearchParams((currentParams) => {
+        const nextParams = new URLSearchParams(currentParams);
+        if (nextPage === 0) {
+          nextParams.delete("page");
+        } else {
+          nextParams.set("page", String(nextPage));
+        }
+
+        return nextParams;
+      });
+    },
+    [setSearchParams],
+  );
 
   useEffect(() => {
     const controller = new AbortController();

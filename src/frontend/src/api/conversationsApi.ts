@@ -40,6 +40,21 @@ export async function listLibraryConversations(
   return (await response.json()) as ConversationSummary[];
 }
 
+export async function listBookConversations(
+  bookId: string,
+  signal?: AbortSignal,
+): Promise<ConversationSummary[]> {
+  const response = await fetch(
+    `/books/${encodeURIComponent(bookId)}/conversations`,
+    { signal },
+  );
+  if (!response.ok) {
+    throw new Error(`Failed to load book conversations (${response.status}).`);
+  }
+
+  return (await response.json()) as ConversationSummary[];
+}
+
 export async function getConversation(
   conversationId: string,
   signal?: AbortSignal,

@@ -1,4 +1,4 @@
-export interface LibraryChatStreamCallbacks {
+export interface ChatStreamCallbacks {
   onConversationId: (conversationId: string) => void;
   onThinkingDelta: (delta: string) => void;
   onTextDelta: (delta: string) => void;
@@ -9,11 +9,12 @@ interface ServerSentEvent {
   data: string;
 }
 
-export async function streamLibraryChat(
+export async function streamChat(
   message: string,
   conversationId: string | null,
-  callbacks: LibraryChatStreamCallbacks,
+  callbacks: ChatStreamCallbacks,
   signal: AbortSignal,
+  bookId: string | null = null,
 ): Promise<void> {
   const response = await fetch("/librarychat", {
     method: "POST",
@@ -24,7 +25,7 @@ export async function streamLibraryChat(
     body: JSON.stringify({
       conversationId,
       message,
-      bookId: null,
+      bookId,
     }),
     signal,
   });

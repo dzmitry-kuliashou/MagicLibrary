@@ -1,7 +1,8 @@
 import { Alert, Button, Group, Loader, Stack, Text } from "@mantine/core";
 import type { ConversationSummary } from "../api/conversationsApi";
 
-interface LibraryConversationHistoryProps {
+interface ConversationHistoryProps {
+  scope?: "library" | "book";
   conversations: ConversationSummary[];
   selectedConversationId: string | null;
   isLoading: boolean;
@@ -10,21 +11,29 @@ interface LibraryConversationHistoryProps {
   onRetry: () => void;
 }
 
-export function LibraryConversationHistory({
+export function ConversationHistory({
+  scope = "library",
   conversations,
   selectedConversationId,
   isLoading,
   error,
   onSelect,
   onRetry,
-}: LibraryConversationHistoryProps) {
+}: ConversationHistoryProps) {
+  const isBookScope = scope === "book";
+  const headingId = isBookScope
+    ? "book-conversation-history-heading"
+    : "library-conversation-history-heading";
+
   return (
     <section
       className="conversation-history-panel"
-      aria-labelledby="conversation-history-heading"
+      aria-labelledby={headingId}
       aria-busy={isLoading}
     >
-      <h2 id="conversation-history-heading">Library conversations</h2>
+      <h2 id={headingId}>
+        {isBookScope ? "Book conversations" : "Library conversations"}
+      </h2>
       {isLoading ? (
         <Group justify="center" py="xl" role="status">
           <Loader size="sm" />
@@ -40,7 +49,11 @@ export function LibraryConversationHistory({
           </Button>
         </Stack>
       ) : conversations.length === 0 ? (
-        <Text c="dimmed">No library conversations yet.</Text>
+        <Text c="dimmed">
+          {isBookScope
+            ? "No conversations for this book yet."
+            : "No library conversations yet."}
+        </Text>
       ) : (
         <ul className="conversation-history-list">
           {conversations.map((conversation) => {

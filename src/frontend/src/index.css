@@ -53,6 +53,7 @@ body {
 }
 
 .books-panel,
+.book-metadata-panel,
 .chat-panel,
 .conversation-history-panel {
   min-width: 0;
@@ -64,10 +65,30 @@ body {
 }
 
 .books-panel h2,
+.book-metadata-panel h2,
 .chat-panel h2,
 .conversation-history-panel h2 {
   margin: 0;
   font-size: 1.125rem;
+}
+
+.book-metadata-panel {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+}
+
+.book-metadata-form {
+  min-width: 0;
+}
+
+.books-panel tbody tr {
+  cursor: pointer;
+}
+
+.books-panel tbody tr:focus-within {
+  outline: 2px solid #228be6;
+  outline-offset: -2px;
 }
 
 .chat-panel {
@@ -202,6 +223,7 @@ body {
   }
 
   .books-panel,
+  .book-metadata-panel,
   .chat-panel,
   .conversation-history-panel {
     padding: 1rem;
@@ -246,6 +268,12 @@ body {
     min-height: 0;
     flex-direction: column;
     overflow: hidden;
+    padding: 0.75rem;
+  }
+
+  .book-metadata-panel {
+    min-height: 0;
+    overflow-y: auto;
     padding: 0.75rem;
   }
 

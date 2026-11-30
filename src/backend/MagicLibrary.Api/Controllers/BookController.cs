@@ -38,7 +38,7 @@ public sealed class BookController(ISender sender) : ControllerBase
                 book.IndexingStatus.ToString())));
     }
 
-    [HttpGet("/book/{id:guid}/conversations")]
+    [HttpGet("{id:guid}/conversations")]
     [ProducesResponseType(typeof(IReadOnlyList<ConversationSummaryResponse>), StatusCodes.Status200OK)]
     public async Task<IActionResult> ListBookConversations(Guid id, CancellationToken cancellationToken)
     {
@@ -46,7 +46,7 @@ public sealed class BookController(ISender sender) : ControllerBase
         return Ok(response);
     }
 
-    [HttpPost("books:search")]
+    [HttpPost("/books:search")]
     [ProducesResponseType(typeof(SearchBooksResponse), StatusCodes.Status200OK)]
     public async Task<IActionResult> Search(
         [FromBody] SearchBooksRequest request,

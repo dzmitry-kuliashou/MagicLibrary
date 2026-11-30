@@ -1,4 +1,13 @@
-import { Alert, Group, Loader, Pagination, Table, Text } from "@mantine/core";
+import {
+  Alert,
+  Anchor,
+  Group,
+  Loader,
+  Pagination,
+  Table,
+  Text,
+} from "@mantine/core";
+import { Link, useNavigate } from "react-router-dom";
 import type { Book } from "../api/booksApi";
 
 interface BooksTableProps {
@@ -20,6 +29,8 @@ export function BooksTable({
   error,
   onPageChange,
 }: BooksTableProps) {
+  const navigate = useNavigate();
+
   return (
     <section className="books-panel" aria-labelledby="books-list-heading" aria-busy={isLoading}>
       <h2 id="books-list-heading">Books</h2>
@@ -40,19 +51,38 @@ export function BooksTable({
             <Table striped highlightOnHover>
               <Table.Thead>
                 <Table.Tr>
+                  <Table.Th>File name</Table.Th>
                   <Table.Th>Title</Table.Th>
                   <Table.Th>Author</Table.Th>
                   <Table.Th>Indexing status</Table.Th>
                 </Table.Tr>
               </Table.Thead>
               <Table.Tbody>
-                {books.map((book) => (
-                  <Table.Tr key={book.id}>
-                    <Table.Td>{book.title}</Table.Td>
-                    <Table.Td>{book.author}</Table.Td>
-                    <Table.Td>{book.indexingStatus}</Table.Td>
-                  </Table.Tr>
-                ))}
+                {books.map((book) => {
+                  const bookPath = `/books/${encodeURIComponent(book.id)}${
+                    currentPage > 0 ? `?page=${currentPage}` : ""
+                  }`;
+
+                  return (
+                    <Table.Tr
+                      key={book.id}
+                      onClick={() => navigate(bookPath)}
+                    >
+                      <Table.Td>
+                        <Anchor
+                          component={Link}
+                          to={bookPath}
+                          onClick={(event) => event.stopPropagation()}
+                        >
+                          {book.fileName}
+                        </Anchor>
+                      </Table.Td>
+                      <Table.Td>{book.title}</Table.Td>
+                      <Table.Td>{book.author}</Table.Td>
+                      <Table.Td>{book.indexingStatus}</Table.Td>
+                    </Table.Tr>
+                  );
+                })}
               </Table.Tbody>
             </Table>
           </Table.ScrollContainer>

@@ -3,7 +3,7 @@ import {
   getConversation,
   type Conversation,
 } from "../api/conversationsApi";
-import { streamLibraryChat } from "../api/libraryChatApi";
+import { streamChat } from "../api/chatApi";
 
 export interface LibraryChatMessage {
   id: string;
@@ -34,7 +34,8 @@ function toLibraryChatMessages(conversation: Conversation): LibraryChatMessage[]
   });
 }
 
-export function useLibraryChat() {
+export function useLibraryChat(bookId: string | null = null) {
+  const [stateBookId, setStateBookId] = useState(bookId);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<LibraryChatMessage[]>([]);
   const [thinking, setThinking] = useState("");
@@ -46,6 +47,9 @@ export function useLibraryChat() {
   const isProcessingRef = useRef(false);
   const isLoadingConversationRef = useRef(false);
   const requestIdRef = useRef(0);
+  const activeBookIdRef = useRef(bookId);
+  const currentBookIdRef = useRef(bookId);
+  currentBookIdRef.current = bookId;
 
   const startNewSession = () => {
     requestIdRef.current += 1;
@@ -63,6 +67,13 @@ export function useLibraryChat() {
   };
 
   const loadConversation = async (conversationId: string): Promise<void> => {
+    if (
+      activeBookIdRef.current !== bookId ||
+      currentBookIdRef.current !== bookId
+    ) {
+      return;
+    }
+
     const requestId = ++requestIdRef.current;
     controllerRef.current?.abort();
     const controller = new AbortController();
@@ -76,7 +87,12 @@ export function useLibraryChat() {
 
     try {
       const conversation = await getConversation(conversationId, controller.signal);
-      if (requestId !== requestIdRef.current || controller.signal.aborted) {
+      if (
+        requestId !== requestIdRef.current ||
+        controller.signal.aborted ||
+        activeBookIdRef.current !== bookId ||
+        currentBookIdRef.current !== bookId
+      ) {
         return;
       }
 
@@ -84,8 +100,12 @@ export function useLibraryChat() {
         throw new Error("The requested conversation could not be loaded.");
       }
 
-      if (conversation.bookId !== null) {
-        throw new Error("Only library-wide conversations can be opened here.");
+      if (conversation.bookId !== bookId) {
+        throw new Error(
+          bookId === null
+            ? "Only library-wide conversations can be opened here."
+            : "This conversation belongs to a different book.",
+        );
       }
 
       const restoredMessages = toLibraryChatMessages(conversation);
@@ -93,7 +113,12 @@ export function useLibraryChat() {
       setConversationId(conversation.id);
       setMessages(restoredMessages);
     } catch (cause: unknown) {
-      if (requestId === requestIdRef.current && !controller.signal.aborted) {
+      if (
+        requestId === requestIdRef.current &&
+        !controller.signal.aborted &&
+        activeBookIdRef.current === bookId &&
+        currentBookIdRef.current === bookId
+      ) {
         setError(
           cause instanceof Error
             ? cause.message
@@ -101,7 +126,11 @@ export function useLibraryChat() {
         );
       }
     } finally {
-      if (requestId === requestIdRef.current) {
+      if (
+        requestId === requestIdRef.current &&
+        activeBookIdRef.current === bookId &&
+        currentBookIdRef.current === bookId
+      ) {
         controllerRef.current = null;
         isLoadingConversationRef.current = false;
         setIsLoadingConversation(false);
@@ -117,7 +146,9 @@ export function useLibraryChat() {
     if (
       trimmedMessage.length === 0 ||
       isProcessingRef.current ||
-      isLoadingConversationRef.current
+      isLoadingConversationRef.current ||
+      activeBookIdRef.current !== bookId ||
+      currentBookIdRef.current !== bookId
     ) {
       return;
     }
@@ -135,10 +166,13 @@ export function useLibraryChat() {
     let responseAccepted = false;
 
     const isCurrentRequest = () =>
-      requestId === requestIdRef.current && !controller.signal.aborted;
+      requestId === requestIdRef.current &&
+      !controller.signal.aborted &&
+      activeBookIdRef.current === bookId &&
+      currentBookIdRef.current === bookId;
 
     try {
-      await streamLibraryChat(
+      await streamChat(
         trimmedMessage,
         conversationIdRef.current,
         {
@@ -191,7 +225,12 @@ export function useLibraryChat() {
           },
         },
         controller.signal,
+        bookId,
       );
+
+      if (!isCurrentRequest()) {
+        return;
+      }
 
       if (!responseAccepted) {
         throw new Error("The chat stream completed without a status event.");
@@ -227,21 +266,38 @@ export function useLibraryChat() {
     }
   };
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    activeBookIdRef.current = bookId;
+    setStateBookId(bookId);
+    requestIdRef.current += 1;
+    controllerRef.current?.abort();
+    controllerRef.current = null;
+    conversationIdRef.current = null;
+    isProcessingRef.current = false;
+    isLoadingConversationRef.current = false;
+    setConversationId(null);
+    setMessages([]);
+    setThinking("");
+    setIsProcessing(false);
+    setIsLoadingConversation(false);
+    setError(null);
+
+    return () => {
       requestIdRef.current += 1;
       controllerRef.current?.abort();
-    },
-    [],
-  );
+      controllerRef.current = null;
+    };
+  }, [bookId]);
+
+  const isCurrentScope = stateBookId === bookId;
 
   return {
-    conversationId,
-    messages,
-    thinking,
-    isProcessing,
-    isLoadingConversation,
-    error,
+    conversationId: isCurrentScope ? conversationId : null,
+    messages: isCurrentScope ? messages : [],
+    thinking: isCurrentScope ? thinking : "",
+    isProcessing: isCurrentScope && isProcessing,
+    isLoadingConversation: !isCurrentScope || isLoadingConversation,
+    error: isCurrentScope ? error : null,
     sendMessage,
     loadConversation,
     startNewSession,
