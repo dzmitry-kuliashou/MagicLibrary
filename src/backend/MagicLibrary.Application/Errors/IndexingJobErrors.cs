@@ -10,6 +10,11 @@ public static class IndexingJobErrors
             "IndexingJob.NotFound",
             $"The indexing job with ID '{indexingJobId}' was not found.");
 
+    public static Error RunningIndexingJobNotFound =>
+        Error.NotFound(
+            "IndexingJob.RunningNotFound",
+            "No running indexing job was found.");
+
     public static Error InvalidIndexingTransition(
         IndexingJobStatus currentStatus,
         IndexingJobStatus targetStatus) =>

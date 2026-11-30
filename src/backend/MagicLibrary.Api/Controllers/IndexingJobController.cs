@@ -50,4 +50,28 @@ public sealed class IndexingJobController(ISender sender) : ControllerBase
                         error.Message))
                     .ToArray())));
     }
+
+    [HttpGet("running")]
+    [ProducesResponseType(typeof(IndexingJobResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetRunningJob(
+        CancellationToken cancellationToken)
+    {
+        var result = await sender.Send(new GetRunningIndexingJobQuery(), cancellationToken);
+
+        return result.ToActionResult(
+            job => Ok(new IndexingJobResponse(
+                job.Id,
+                job.BookId,
+                job.Status.ToString(),
+                job.Progress,
+                job.StartedAt,
+                job.CompletedAt,
+                job.FailureMessage,
+                job.FileErrors
+                    .Select(error => new IndexingJobFileErrorResponse(
+                        error.FileName,
+                        error.Message))
+                    .ToArray())));
+    }
 }

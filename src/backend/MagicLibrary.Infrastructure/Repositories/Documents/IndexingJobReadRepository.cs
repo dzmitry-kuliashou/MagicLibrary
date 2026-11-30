@@ -18,4 +18,13 @@ internal sealed class IndexingJobReadRepository(IQuerySession querySession)
         _querySession.Query<IndexingJobDocument>()
             .Where(document => document.Status == IndexingJobStatus.Running)
             .AnyAsync(cancellationToken);
+
+    public async Task<IndexingJob?> GetRunningAsync(CancellationToken cancellationToken)
+    {
+        var document = await _querySession.Query<IndexingJobDocument>()
+            .Where(item => item.Status == IndexingJobStatus.Running)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return document is null ? null : ToAggregate(document);
+    }
 }

@@ -1,6 +1,7 @@
 using ErrorOr;
 using MagicLibrary.Api.Controllers;
 using MagicLibrary.Application.Commands;
+using MagicLibrary.Application.Errors;
 using MagicLibrary.Application.Queries;
 using MagicLibrary.Contract.Requests;
 using MagicLibrary.Contract.Responses;
@@ -77,5 +78,66 @@ public sealed class IndexingJobControllerTests
                 Assert.Equal("second.pdf", error.FileName);
                 Assert.Equal("Second error.", error.Message);
             });
+    }
+
+    [Fact]
+    public async Task GetRunningJob_ReturnsCompleteResponse()
+    {
+        var bookId = Guid.NewGuid();
+        var job = IndexingJob.Create(bookId);
+        var startedAt = new DateTimeOffset(2026, 3, 4, 5, 6, 7, TimeSpan.Zero);
+        const string progress = "Indexing page 1 of 3";
+        job.Start(startedAt);
+        job.UpdateIndexingProgress(progress);
+        job.AddFileError("first.pdf", "First error.");
+        var sender = new Mock<ISender>();
+        sender
+            .Setup(service => service.Send(
+                It.IsAny<GetRunningIndexingJobQuery>(),
+                CancellationToken.None))
+            .ReturnsAsync((ErrorOr<IndexingJob>)job);
+        var controller = new IndexingJobController(sender.Object);
+
+        var result = await controller.GetRunningJob(CancellationToken.None);
+
+        var response = Assert.IsType<OkObjectResult>(result);
+        Assert.Equal(StatusCodes.Status200OK, response.StatusCode);
+        var responseBody = Assert.IsType<IndexingJobResponse>(response.Value);
+        Assert.Equal(job.Id, responseBody.Id);
+        Assert.Equal(bookId, responseBody.BookId);
+        Assert.Equal(nameof(IndexingJobStatus.Running), responseBody.Status);
+        Assert.Equal(progress, responseBody.Progress);
+        Assert.Equal(startedAt, responseBody.StartedAt);
+        Assert.Null(responseBody.CompletedAt);
+        Assert.Null(responseBody.FailureMessage);
+        var fileError = Assert.Single(responseBody.FileErrors);
+        Assert.Equal("first.pdf", fileError.FileName);
+        Assert.Equal("First error.", fileError.Message);
+        sender.Verify(
+            service => service.Send(
+                It.IsAny<GetRunningIndexingJobQuery>(),
+                CancellationToken.None),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task GetRunningJob_NoRunningJob_ReturnsNotFound()
+    {
+        var sender = new Mock<ISender>();
+        sender
+            .Setup(service => service.Send(
+                It.IsAny<GetRunningIndexingJobQuery>(),
+                CancellationToken.None))
+            .ReturnsAsync((ErrorOr<IndexingJob>)IndexingJobErrors.RunningIndexingJobNotFound);
+        var controller = new IndexingJobController(sender.Object);
+
+        var result = await controller.GetRunningJob(CancellationToken.None);
+
+        Assert.IsType<NotFoundObjectResult>(result);
+        sender.Verify(
+            service => service.Send(
+                It.IsAny<GetRunningIndexingJobQuery>(),
+                CancellationToken.None),
+            Times.Once);
     }
 }

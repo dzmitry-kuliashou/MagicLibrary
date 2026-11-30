@@ -46,4 +46,36 @@ public sealed class IndexingJobRepositoryIntegrationTests : IAsyncLifetime
         await _writeRepository.UpdateAsync(job, CancellationToken.None);
         Assert.False(await _readRepository.AnyRunningAsync(CancellationToken.None));
     }
+
+    [Fact]
+    public async Task GetRunningAsync_ReturnsOnlyStoredRunningJob()
+    {
+        var job = IndexingJob.Create(null);
+        await _writeRepository.CreateAsync(job, CancellationToken.None);
+
+        Assert.Null(await _readRepository.GetRunningAsync(CancellationToken.None));
+
+        var startedAt = DateTimeOffset.UtcNow;
+        const string progress = "Indexing page 1 of 3";
+        job.Start(startedAt);
+        job.UpdateIndexingProgress(progress);
+        job.AddFileError("first.pdf", "First error.");
+        await _writeRepository.UpdateAsync(job, CancellationToken.None);
+
+        var runningJob = await _readRepository.GetRunningAsync(CancellationToken.None);
+
+        Assert.NotNull(runningJob);
+        Assert.Equal(job.Id, runningJob.Id);
+        Assert.Equal(IndexingJobStatus.Running, runningJob.Status);
+        Assert.Equal(startedAt, runningJob.StartedAt);
+        Assert.Equal(progress, runningJob.Progress);
+        var fileError = Assert.Single(runningJob.FileErrors);
+        Assert.Equal("first.pdf", fileError.FileName);
+        Assert.Equal("First error.", fileError.Message);
+
+        job.Complete(DateTimeOffset.UtcNow);
+        await _writeRepository.UpdateAsync(job, CancellationToken.None);
+
+        Assert.Null(await _readRepository.GetRunningAsync(CancellationToken.None));
+    }
 }
