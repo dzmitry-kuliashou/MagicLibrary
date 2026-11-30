@@ -21,6 +21,10 @@ export default defineConfig(({ mode }) => {
           target: apiBaseUrl,
           changeOrigin: true,
         },
+        "/indexing-jobs": {
+          target: apiBaseUrl,
+          changeOrigin: true,
+        },
       },
     },
   };

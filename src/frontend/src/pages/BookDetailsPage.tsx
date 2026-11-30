@@ -4,9 +4,11 @@ import { Link, useBlocker, useLocation, useParams } from "react-router-dom";
 import { BookMetadataForm } from "../components/BookMetadataForm";
 import { ChatPanel } from "../components/ChatPanel";
 import { ConversationHistory } from "../components/ConversationHistory";
+import { IndexingJobMask } from "../components/IndexingJobMask";
 import { useBook } from "../hooks/useBook";
 import { useBookConversationHistory } from "../hooks/useBookConversationHistory";
 import { useLibraryChat } from "../hooks/useLibraryChat";
+import { useIndexingJob } from "../hooks/useIndexingJob";
 
 export function BookDetailsPage() {
   const { bookId } = useParams();
@@ -53,6 +55,7 @@ function BookDetailsContent({
   } = useBook(bookId);
   const history = useBookConversationHistory(bookId);
   const chat = useLibraryChat(bookId);
+  const indexing = useIndexingJob(bookId);
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const onUnsavedChangesChange = useCallback((hasChanges: boolean) => {
     setHasUnsavedChanges(hasChanges);
@@ -92,16 +95,65 @@ function BookDetailsContent({
   return (
     <main className="app-shell">
       <header className="app-header">
-        <Button
-          component={Link}
-          to={booksListPath}
-          variant="default"
-        >
-          Back to books
-        </Button>
-        <h1>Book details</h1>
+        <Group justify="space-between" align="center">
+          <Button
+            component={Link}
+            to={booksListPath}
+            variant="default"
+          >
+            Back to books
+          </Button>
+          <h1>Book details</h1>
+          <Button
+            onClick={indexing.start}
+            disabled={indexing.isStartDisabled}
+            loading={indexing.isStartPending}
+          >
+            Reindex book
+          </Button>
+        </Group>
       </header>
-      <div className="app-content">
+      <div className="indexing-job-notices">
+        {indexing.isOtherScopeJobRunning && (
+          <Alert
+            className="indexing-scope-notice"
+            color="blue"
+            title="Library indexing in progress"
+            role="status"
+          >
+            Library indexing is running. You can continue using this page, but
+            another job cannot be started until it finishes.
+          </Alert>
+        )}
+        {indexing.runningJobError !== null && (
+          <Alert color="red" title="Unable to check indexing status" role="alert">
+            <Group justify="space-between" align="center">
+              <Text>{indexing.runningJobError}</Text>
+              <Button
+                size="xs"
+                variant="subtle"
+                onClick={indexing.retryRunningJobCheck}
+              >
+                Retry
+              </Button>
+            </Group>
+          </Alert>
+        )}
+        {indexing.startError !== null && (
+          <Alert color="red" title="Unable to start reindexing" role="alert">
+            {indexing.startError}
+          </Alert>
+        )}
+        {indexing.matchingJob?.status === "Failed" && (
+          <Alert color="red" title="Book reindexing failed" role="alert">
+            {indexing.matchingJob.failureMessage ?? "The indexing job failed."}
+          </Alert>
+        )}
+      </div>
+      <div
+        className="app-content book-details-content-container"
+        aria-busy={indexing.isMatchingJobActive}
+      >
         <div className="library-books-column">
           {isLoading ? (
             <Group justify="center" py="xl" role="status">
@@ -154,6 +206,11 @@ function BookDetailsContent({
             void history.reload();
           }}
         />
+        {indexing.isMatchingJobActive && (
+          <IndexingJobMask
+            progress={indexing.matchingJob?.progress ?? null}
+          />
+        )}
       </div>
     </main>
   );

@@ -1,6 +1,7 @@
 import {
   Alert,
   Anchor,
+  Button,
   Group,
   Loader,
   Pagination,
@@ -9,6 +10,7 @@ import {
 } from "@mantine/core";
 import { Link, useNavigate } from "react-router-dom";
 import type { Book } from "../api/booksApi";
+import type { IndexingJob } from "../api/indexingJobsApi";
 
 interface BooksTableProps {
   books: Book[];
@@ -18,6 +20,12 @@ interface BooksTableProps {
   isEmpty: boolean;
   error: string | null;
   onPageChange: (page: number) => void;
+  isIndexingDisabled: boolean;
+  isIndexingPending: boolean;
+  onStartIndexing: () => void;
+  otherScopeJob: IndexingJob | null;
+  runningJobError: string | null;
+  onRetryRunningJobCheck: () => void;
 }
 
 export function BooksTable({
@@ -28,12 +36,53 @@ export function BooksTable({
   isEmpty,
   error,
   onPageChange,
+  isIndexingDisabled,
+  isIndexingPending,
+  onStartIndexing,
+  otherScopeJob,
+  runningJobError,
+  onRetryRunningJobCheck,
 }: BooksTableProps) {
   const navigate = useNavigate();
 
   return (
     <section className="books-panel" aria-labelledby="books-list-heading" aria-busy={isLoading}>
-      <h2 id="books-list-heading">Books</h2>
+      <Group justify="space-between" align="center" mb="md">
+        <h2 id="books-list-heading">Books</h2>
+        <Button
+          onClick={onStartIndexing}
+          disabled={isIndexingDisabled}
+          loading={isIndexingPending}
+        >
+          Index new books
+        </Button>
+      </Group>
+      {otherScopeJob !== null && (
+        <Alert
+          className="indexing-scope-notice"
+          color="blue"
+          title="Book reindex in progress"
+          role="status"
+          mb="md"
+        >
+          Indexing is running for a book. You can continue browsing, but another
+          job cannot be started until it finishes.
+        </Alert>
+      )}
+      {runningJobError !== null && (
+        <Alert color="red" title="Unable to check indexing status" role="alert" mb="md">
+          <Group justify="space-between" align="center">
+            <Text>{runningJobError}</Text>
+            <Button
+              size="xs"
+              variant="subtle"
+              onClick={onRetryRunningJobCheck}
+            >
+              Retry
+            </Button>
+          </Group>
+        </Alert>
+      )}
       {isLoading ? (
         <Group justify="center" py="xl" role="status">
           <Loader size="sm" />

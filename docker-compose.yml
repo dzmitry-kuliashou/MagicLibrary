@@ -18,6 +18,9 @@ services:
       Embedding__BaseUrl: http://ollama:11434
       Embedding__Model: "${EMBEDDING_MODEL:-nomic-embed-text:latest}"
       Embedding__Dimensions: "${EMBEDDING_DIMENSIONS:-768}"
+      BookStorage__RootDirectory: /library
+    volumes:
+      - ./Library:/library:ro
     depends_on:
       ollama:
         condition: service_started

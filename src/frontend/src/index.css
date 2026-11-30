@@ -45,6 +45,48 @@ body {
   gap: 1.25rem;
 }
 
+.indexing-mask-container,
+.book-details-content-container {
+  position: relative;
+}
+
+.indexing-mask-container {
+  min-width: 0;
+  min-height: 0;
+}
+
+.indexing-mask-container > .books-panel {
+  height: 100%;
+}
+
+.indexing-job-mask {
+  position: absolute;
+  z-index: 10;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgb(248 250 252 / 78%);
+  backdrop-filter: blur(2px);
+}
+
+.indexing-job-mask-content {
+  width: min(100%, 32rem);
+  padding: 1.5rem;
+  border: 1px solid #e2e8f0;
+  background: #fff;
+  text-align: center;
+}
+
+.indexing-scope-notice {
+  flex-shrink: 0;
+}
+
+.indexing-job-notices {
+  display: grid;
+  gap: 0.5rem;
+}
+
 .library-books-column {
   display: grid;
   grid-template-rows: minmax(0, 1.2fr) minmax(0, 0.8fr);
