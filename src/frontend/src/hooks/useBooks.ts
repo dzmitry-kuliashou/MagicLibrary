@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import {
   listBooks,
   type Book,
-  type PaginatedBooksResponse,
 } from "../api/booksApi";
 
-const DEFAULT_PAGE_SIZE = 10;
+const DEFAULT_PAGE_SIZE = 5;
 const UNKNOWN_ERROR_MESSAGE = "An unexpected error occurred while loading books.";
 
 export function useBooks(pageSize = DEFAULT_PAGE_SIZE) {
@@ -15,9 +15,10 @@ export function useBooks(pageSize = DEFAULT_PAGE_SIZE) {
   const parsedPage = requestedPage === null ? 0 : Number(requestedPage);
   const page =
     Number.isSafeInteger(parsedPage) && parsedPage >= 0 ? parsedPage : 0;
-  const [response, setResponse] = useState<PaginatedBooksResponse | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const booksQuery = useQuery({
+    queryKey: ["books", page, pageSize],
+    queryFn: ({ signal }) => listBooks(page, pageSize, signal),
+  });
   const setPage = useCallback(
     (nextPage: number) => {
       setSearchParams((currentParams) => {
@@ -34,52 +35,23 @@ export function useBooks(pageSize = DEFAULT_PAGE_SIZE) {
     [setSearchParams],
   );
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let isCurrentRequest = true;
-
-    setIsLoading(true);
-    setError(null);
-    setResponse(null);
-
-    void listBooks(page, pageSize, controller.signal)
-      .then((result) => {
-        if (isCurrentRequest) {
-          setResponse(result);
-        }
-      })
-      .catch((cause: unknown) => {
-        if (isCurrentRequest && !controller.signal.aborted) {
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : UNKNOWN_ERROR_MESSAGE,
-          );
-        }
-      })
-      .finally(() => {
-        if (isCurrentRequest) {
-          setIsLoading(false);
-        }
-      });
-
-    return () => {
-      isCurrentRequest = false;
-      controller.abort();
-    };
-  }, [page, pageSize]);
-
-  const books: Book[] = response?.items ?? [];
-  const currentPage = response?.currentPage ?? page;
-  const totalPageCount = response?.totalPageCount ?? 0;
+  const books: Book[] = booksQuery.data?.items ?? [];
+  const currentPage = booksQuery.data?.currentPage ?? page;
+  const totalPageCount = booksQuery.data?.totalPageCount ?? 0;
+  const error =
+    booksQuery.error === null
+      ? null
+      : booksQuery.error instanceof Error
+        ? booksQuery.error.message
+        : UNKNOWN_ERROR_MESSAGE;
 
   return {
     books,
     currentPage,
-    pageSize: response?.pageSize ?? pageSize,
+    pageSize: booksQuery.data?.pageSize ?? pageSize,
     totalPageCount,
-    isLoading,
-    isEmpty: !isLoading && error === null && books.length === 0,
+    isLoading: booksQuery.isLoading,
+    isEmpty: !booksQuery.isLoading && error === null && books.length === 0,
     error,
     setPage,
   };

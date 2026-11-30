@@ -1,4 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import {
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   getBook,
   updateBookMetadata,
@@ -11,92 +16,58 @@ const UNKNOWN_LOAD_ERROR_MESSAGE =
 const UNKNOWN_UPDATE_ERROR_MESSAGE =
   "An unexpected error occurred while updating the book.";
 
-interface BookState {
+interface UpdateBookVariables {
   bookId: string;
-  book: Book | null;
-  isLoading: boolean;
-  error: string | null;
-}
-
-interface UpdateState {
-  bookId: string;
-  isUpdating: boolean;
-  error: string | null;
+  metadata: UpdateBookMetadataRequest;
+  signal: AbortSignal;
 }
 
 export function useBook(bookId: string) {
-  const [bookState, setBookState] = useState<BookState>({
-    bookId,
-    book: null,
-    isLoading: true,
-    error: null,
+  const queryClient = useQueryClient();
+  const bookQuery = useQuery({
+    queryKey: ["book", bookId],
+    queryFn: async ({ signal }) => {
+      const book = await getBook(bookId, signal);
+      if (book.id.toLowerCase() !== bookId.toLowerCase()) {
+        throw new Error("The requested book could not be loaded.");
+      }
+
+      return book;
+    },
   });
-  const [updateState, setUpdateState] = useState<UpdateState>({
-    bookId,
-    isUpdating: false,
-    error: null,
+  const updateMutation = useMutation<Book, Error, UpdateBookVariables>({
+    mutationFn: async ({ bookId: requestedBookId, metadata, signal }) => {
+      const updatedBook = await updateBookMetadata(
+        requestedBookId,
+        metadata,
+        signal,
+      );
+      if (updatedBook.id.toLowerCase() !== requestedBookId.toLowerCase()) {
+        throw new Error("The updated book did not match the requested book.");
+      }
+
+      return updatedBook;
+    },
+    onSuccess: async (updatedBook, variables) => {
+      if (variables.signal.aborted) {
+        return;
+      }
+
+      queryClient.setQueryData<Book>(["book", variables.bookId], updatedBook);
+      await queryClient.invalidateQueries({ queryKey: ["books"] });
+    },
   });
   const currentBookIdRef = useRef(bookId);
-  const requestIdRef = useRef(0);
-  const loadControllerRef = useRef<AbortController | null>(null);
   const updateControllerRef = useRef<AbortController | null>(null);
   const isUpdatingRef = useRef(false);
   currentBookIdRef.current = bookId;
 
   useEffect(() => {
-    const requestId = ++requestIdRef.current;
-    const controller = new AbortController();
-    loadControllerRef.current?.abort();
     updateControllerRef.current?.abort();
     updateControllerRef.current = null;
     isUpdatingRef.current = false;
-    loadControllerRef.current = controller;
-    setBookState({ bookId, book: null, isLoading: true, error: null });
-    setUpdateState({ bookId, isUpdating: false, error: null });
-
-    void getBook(bookId, controller.signal)
-      .then((book) => {
-        if (requestId !== requestIdRef.current || controller.signal.aborted) {
-          return;
-        }
-
-        if (book.id.toLowerCase() !== bookId.toLowerCase()) {
-          throw new Error("The requested book could not be loaded.");
-        }
-
-        setBookState({
-          bookId,
-          book,
-          isLoading: false,
-          error: null,
-        });
-      })
-      .catch((cause: unknown) => {
-        if (requestId === requestIdRef.current && !controller.signal.aborted) {
-          setBookState({
-            bookId,
-            book: null,
-            isLoading: false,
-            error:
-              cause instanceof Error
-                ? cause.message
-                : UNKNOWN_LOAD_ERROR_MESSAGE,
-          });
-        }
-      })
-      .finally(() => {
-        if (requestId === requestIdRef.current) {
-          loadControllerRef.current = null;
-        }
-      });
 
     return () => {
-      requestIdRef.current += 1;
-      controller.abort();
-      if (loadControllerRef.current === controller) {
-        loadControllerRef.current = null;
-      }
-
       updateControllerRef.current?.abort();
       updateControllerRef.current = null;
       isUpdatingRef.current = false;
@@ -106,8 +77,7 @@ export function useBook(bookId: string) {
   const updateMetadata = useCallback(
     async (metadata: UpdateBookMetadataRequest): Promise<Book | null> => {
       if (
-        bookState.bookId !== bookId ||
-        bookState.book === null ||
+        bookQuery.data === undefined ||
         currentBookIdRef.current !== bookId ||
         isUpdatingRef.current
       ) {
@@ -117,36 +87,16 @@ export function useBook(bookId: string) {
       const controller = new AbortController();
       updateControllerRef.current = controller;
       isUpdatingRef.current = true;
-      setUpdateState({ bookId, isUpdating: true, error: null });
 
       try {
-        const updatedBook = await updateBookMetadata(
+        return await updateMutation.mutateAsync({
           bookId,
           metadata,
-          controller.signal,
-        );
-        if (controller.signal.aborted || currentBookIdRef.current !== bookId) {
-          return null;
-        }
-
-        if (updatedBook.id.toLowerCase() !== bookId.toLowerCase()) {
-          throw new Error("The updated book did not match the requested book.");
-        }
-
-        setBookState((current) =>
-          current.bookId === bookId ? { ...current, book: updatedBook } : current,
-        );
-        return updatedBook;
+          signal: controller.signal,
+        });
       } catch (cause: unknown) {
-        if (!controller.signal.aborted && currentBookIdRef.current === bookId) {
-          setUpdateState({
-            bookId,
-            isUpdating: true,
-            error:
-              cause instanceof Error
-                ? cause.message
-                : UNKNOWN_UPDATE_ERROR_MESSAGE,
-          });
+        if (!(cause instanceof Error)) {
+          throw cause;
         }
 
         return null;
@@ -154,26 +104,32 @@ export function useBook(bookId: string) {
         if (updateControllerRef.current === controller) {
           updateControllerRef.current = null;
           isUpdatingRef.current = false;
-          if (currentBookIdRef.current === bookId) {
-            setUpdateState((current) =>
-              current.bookId === bookId
-                ? { ...current, isUpdating: false }
-                : current,
-            );
-          }
         }
       }
     },
-    [bookId, bookState],
+    [bookId, bookQuery.data, updateMutation.mutateAsync],
   );
 
+  const error =
+    bookQuery.error === null
+      ? null
+      : bookQuery.error instanceof Error
+        ? bookQuery.error.message
+        : UNKNOWN_LOAD_ERROR_MESSAGE;
+  const updateError =
+    updateMutation.variables?.bookId !== bookId || updateMutation.error === null
+      ? null
+      : updateMutation.error instanceof Error
+        ? updateMutation.error.message
+        : UNKNOWN_UPDATE_ERROR_MESSAGE;
+
   return {
-    book: bookState.bookId === bookId ? bookState.book : null,
-    isLoading: bookState.bookId !== bookId || bookState.isLoading,
-    error: bookState.bookId === bookId ? bookState.error : null,
+    book: bookQuery.data ?? null,
+    isLoading: bookQuery.isLoading,
+    error,
     isUpdating:
-      updateState.bookId === bookId && updateState.isUpdating,
-    updateError: updateState.bookId === bookId ? updateState.error : null,
+      updateMutation.isPending && updateMutation.variables?.bookId === bookId,
+    updateError,
     updateMetadata,
   };
 }
