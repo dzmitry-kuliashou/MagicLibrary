@@ -48,7 +48,7 @@ public sealed class LibraryChatAgent(
             .ToArray();
 
         await foreach (var update in chatClient.GetStreamingResponseAsync(
-                           MapAnswerMessages(context.Messages, chunks),
+                           BuildAnswerGenerationMessages(context.Messages, chunks),
                            null,
                            cancellationToken))
         {
@@ -61,7 +61,7 @@ public sealed class LibraryChatAgent(
         yield return new LibraryChatAgentUpdate(null, sourceReferences);
     }
 
-    private static ChatMessage[] MapAnswerMessages(
+    private static ChatMessage[] BuildAnswerGenerationMessages(
         IReadOnlyList<Message> messages,
         IReadOnlyList<RetrievedLibraryChunk> chunks)
     {
