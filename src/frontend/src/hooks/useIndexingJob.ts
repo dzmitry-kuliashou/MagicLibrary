@@ -8,6 +8,7 @@ import {
 } from "../api/indexingJobsApi";
 
 const POLL_INTERVAL_MS = 5_000;
+const RUNNING_JOB_QUERY_KEY = ["indexing-jobs", "running"] as const;
 const UNKNOWN_ERROR_MESSAGE = "An unexpected indexing error occurred.";
 
 interface StartedJob {
@@ -33,10 +34,11 @@ export function useIndexingJob(bookId: string | null) {
   const lastHandledTerminalJobId = useRef<string | null>(null);
 
   const runningJobQuery = useQuery({
-    queryKey: ["indexing-jobs", "running"],
+    queryKey: RUNNING_JOB_QUERY_KEY,
     queryFn: ({ signal }) => getRunningIndexingJob(signal),
-    refetchInterval: POLL_INTERVAL_MS,
-    refetchIntervalInBackground: true,
+    refetchOnMount: "always",
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
     retry: false,
   });
   const globalRunningJob = runningJobQuery.data ?? null;
@@ -48,23 +50,31 @@ export function useIndexingJob(bookId: string | null) {
     trackedJob?.bookId === bookId ? trackedJob : null;
   const matchingJobId =
     trackedMatchingJob?.id ?? recoveredMatchingJob?.id ?? null;
+  const polledJobId =
+    trackedMatchingJob?.id ??
+    (isActive(globalRunningJob) ? globalRunningJob.id : null);
   const matchingJobQuery = useQuery({
-    queryKey: ["indexing-jobs", matchingJobId],
+    queryKey: ["indexing-jobs", polledJobId],
     queryFn: ({ signal }) => {
-      if (matchingJobId === null) {
+      if (polledJobId === null) {
         throw new Error("An indexing job ID is required.");
       }
 
-      return getIndexingJob(matchingJobId, signal);
+      return getIndexingJob(polledJobId, signal);
     },
-    enabled: matchingJobId !== null,
+    enabled: polledJobId !== null,
     refetchInterval: (query) =>
       isTerminal(query.state.data ?? null) ? false : POLL_INTERVAL_MS,
     refetchIntervalInBackground: true,
     retry: false,
   });
+  const polledJob =
+    matchingJobQuery.data ??
+    (polledJobId === globalRunningJob?.id ? globalRunningJob : null);
   const matchingJob =
-    matchingJobQuery.data ?? recoveredMatchingJob ?? null;
+    polledJobId === matchingJobId
+      ? polledJob ?? recoveredMatchingJob
+      : null;
   const isMatchingJobActive =
     matchingJobId !== null && !isTerminal(matchingJob);
   const isOtherScopeJobRunning =
@@ -75,9 +85,6 @@ export function useIndexingJob(bookId: string | null) {
       startIndexing(requestedBookId),
     onSuccess: ({ indexingJobId }, requestedBookId) => {
       setTrackedJob({ bookId: requestedBookId, id: indexingJobId });
-      void queryClient.invalidateQueries({
-        queryKey: ["indexing-jobs", "running"],
-      });
     },
   });
 
@@ -99,18 +106,20 @@ export function useIndexingJob(bookId: string | null) {
   }, [bookId, recoveredMatchingJob, trackedJob]);
 
   useEffect(() => {
-    if (!isTerminal(matchingJob) || lastHandledTerminalJobId.current === matchingJob.id) {
+    if (!isTerminal(polledJob) || lastHandledTerminalJobId.current === polledJob.id) {
       return;
     }
 
-    lastHandledTerminalJobId.current = matchingJob.id;
-    void queryClient.invalidateQueries({
-      queryKey: ["indexing-jobs", "running"],
-    });
+    lastHandledTerminalJobId.current = polledJob.id;
+    queryClient.setQueryData<IndexingJob | null>(
+      RUNNING_JOB_QUERY_KEY,
+      (runningJob) =>
+        runningJob?.id === polledJob.id ? null : runningJob ?? null,
+    );
     if (bookId === null) {
       void queryClient.invalidateQueries({ queryKey: ["books"] });
     }
-  }, [bookId, matchingJob, queryClient]);
+  }, [bookId, polledJob, queryClient]);
 
   const start = useCallback(() => {
     startMutation.mutate(bookId);
