@@ -310,6 +310,105 @@ public sealed class LibraryIndexingScenarioTests
             CancellationToken.None), Times.Once);
     }
 
+    [Theory]
+    [InlineData(1, BookIndexingStatus.Indexed)]
+    [InlineData(2, BookIndexingStatus.Failed)]
+    public async Task Execute_PageProcessingFailures_FailsOnlyWhenMoreThanTenPercentFail(
+        int failedPageCount,
+        BookIndexingStatus expectedStatus)
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        const string fileName = "partially-failed-book.pdf";
+        const string failingPageText = "Failing page";
+        var filePath = Path.Combine(temporaryDirectory.Path, fileName);
+        await File.WriteAllTextAsync(filePath, "PDF fixture");
+
+        var extraction = new PdfTextExtractionResult(
+            Enumerable.Range(1, 10)
+                .Select(pageNumber => new PdfTextExtractionPage(
+                    pageNumber,
+                    pageNumber <= failedPageCount
+                        ? failingPageText
+                        : $"Successful page {pageNumber}"))
+                .ToArray(),
+            "Partially failed title",
+            "Partially failed author");
+        var extractor = new Mock<IPdfTextExtractor>();
+        extractor
+            .Setup(service => service.ExtractAsync(filePath, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(extraction);
+
+        var book = Book.Create(
+            fileName,
+            "Partially failed title",
+            "Partially failed author",
+            "partially-failed-hash",
+            DateTimeOffset.UtcNow);
+        var bookReadRepository = new Mock<IBookReadRepository>();
+        bookReadRepository
+            .Setup(repository => repository.FindByFileName(
+                fileName,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(book);
+
+        ReplaceDocumentChunksCommand? replacedChunks = null;
+        var sender = new Mock<ISender>();
+        ConfigureSuccessfulIndexing(sender, book);
+        sender
+            .Setup(service => service.Send(
+                It.IsAny<ReplaceDocumentChunksCommand>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((ReplaceDocumentChunksCommand command, CancellationToken _) =>
+            {
+                replacedChunks = command;
+                return Task.FromResult<ErrorOr<Success>>(Result.Success);
+            });
+
+        var scenario = CreateScenario(
+            temporaryDirectory.Path,
+            extractor.Object,
+            bookReadRepository.Object,
+            sender.Object,
+            failingEmbeddingText: failingPageText);
+
+        var result = await scenario.ExecuteAsync(
+            IndexingJob.Create(null),
+            CancellationToken.None);
+
+        Assert.False(result.IsError);
+        Assert.Equal(expectedStatus, book.IndexingStatus);
+        sender.Verify(
+            service => service.Send(
+                It.IsAny<UpdateIndexingJobProgressCommand>(),
+                CancellationToken.None),
+            Times.Exactly(expectedStatus == BookIndexingStatus.Failed ? failedPageCount : 10));
+
+        if (expectedStatus == BookIndexingStatus.Failed)
+        {
+            Assert.Null(replacedChunks);
+            sender.Verify(
+                service => service.Send(
+                    It.Is<AddIndexingJobFileErrorCommand>(command =>
+                        command.FileName == fileName
+                        && command.Message.Contains("Page 1: embedding failed")
+                        && command.Message.Contains("Page 2: embedding failed")),
+                    CancellationToken.None),
+                Times.Once);
+        }
+        else
+        {
+            Assert.NotNull(replacedChunks);
+            Assert.Equal(10 - failedPageCount, replacedChunks.Chunks.Count);
+            sender.Verify(
+                service => service.Send(
+                    It.Is<AddIndexingJobFileErrorCommand>(command =>
+                        command.FileName == fileName
+                        && command.Message.Contains("Page 1: embedding failed")),
+                    CancellationToken.None),
+                Times.Once);
+        }
+    }
+
     [Fact]
     public async Task Execute_KeywordExtractionTimeout_ContinuesProcessingPagesAndIndexesBook()
     {
@@ -503,8 +602,8 @@ public sealed class LibraryIndexingScenarioTests
         Assert.Equal(BookIndexingStatus.Indexed, skippedBook.IndexingStatus);
         Assert.Equal(
             [
-                "Indexing book 1 of 2 (1 of 1 pages indexed)",
-                "Indexing book 2 of 2 (1 of 1 pages indexed)"
+                "Indexing book 1 of 2 (1 of 1 pages processed)",
+                "Indexing book 2 of 2 (1 of 1 pages processed)"
             ],
             progressUpdates);
         sender.Verify(service => service.Send(
@@ -585,8 +684,8 @@ public sealed class LibraryIndexingScenarioTests
         Assert.Equal(BookIndexingStatus.Indexed, book.IndexingStatus);
         Assert.Equal(
             [
-                "Indexing book 1 of 1 (1 of 2 pages indexed)",
-                "Indexing book 1 of 1 (2 of 2 pages indexed)"
+                "Indexing book 1 of 1 (1 of 2 pages processed)",
+                "Indexing book 1 of 1 (2 of 2 pages processed)"
             ],
             progressUpdates);
         Assert.Equal(new[] { "first", "last" }, book.Keywords.OrderBy(keyword => keyword));

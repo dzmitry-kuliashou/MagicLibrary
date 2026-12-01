@@ -281,7 +281,7 @@ public sealed class BookIndexingScenarioTests
             .OfType<UpdateIndexingJobProgressCommand>()
             .Select(command => command.Progress);
         Assert.Equal(
-            new[] { "1 of 2 pages indexed", "2 of 2 pages indexed" },
+            new[] { "1 of 2 pages processed", "2 of 2 pages processed" },
             progress);
         fixture.BookReadRepository.Verify(
             repository => repository.GetByIdAsync(book.Id, CancellationToken.None),
@@ -430,6 +430,93 @@ public sealed class BookIndexingScenarioTests
             Times.Never);
     }
 
+    [Theory]
+    [InlineData(1, BookIndexingStatus.Indexed)]
+    [InlineData(2, BookIndexingStatus.Failed)]
+    public async Task Execute_PageProcessingFailures_FailsOnlyWhenMoreThanTenPercentFail(
+        int failedPageCount,
+        BookIndexingStatus expectedStatus)
+    {
+        using var fixture = new ScenarioFixture();
+        const string fileName = "partially-failed-book.pdf";
+        const string failingPage = "Failing page";
+        var filePath = Path.Combine(fixture.Storage.Path, fileName);
+        await File.WriteAllTextAsync(filePath, "PDF fixture");
+        fixture.ConfigureExtraction(
+            filePath,
+            new PdfTextExtractionResult(
+                Enumerable.Range(1, 10)
+                    .Select(pageNumber => new PdfTextExtractionPage(
+                        pageNumber,
+                        pageNumber <= failedPageCount
+                            ? failingPage
+                            : $"Successful page {pageNumber}"))
+                    .ToArray(),
+                "Title",
+                "Author"));
+        var book = Book.Create(
+            fileName,
+            "Title",
+            "Author",
+            "content-hash",
+            new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
+        fixture.ConfigureSuccessfulCommands(book);
+        fixture.EmbeddingGenerator
+            .Setup(generator => generator.GenerateAsync(failingPage, CancellationToken.None))
+            .Returns(Task.FromException<IReadOnlyList<float>>(
+                new InvalidOperationException("embedding failed")));
+        ReplaceDocumentChunksCommand? replacedChunks = null;
+        fixture.Sender
+            .Setup(sender => sender.Send(
+                It.IsAny<ReplaceDocumentChunksCommand>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((ReplaceDocumentChunksCommand command, CancellationToken _) =>
+            {
+                replacedChunks = command;
+                return Task.FromResult<ErrorOr<Success>>(Result.Success);
+            });
+        var indexingJob = IndexingJob.Create(book.Id);
+        var scenario = fixture.CreateScenario();
+
+        var result = await scenario.ExecuteAsync(indexingJob, CancellationToken.None);
+
+        Assert.Equal(expectedStatus, book.IndexingStatus);
+        fixture.Sender.Verify(
+            sender => sender.Send(
+                It.IsAny<UpdateIndexingJobProgressCommand>(),
+                CancellationToken.None),
+            Times.Exactly(expectedStatus == BookIndexingStatus.Failed ? failedPageCount : 10));
+        fixture.Sender.Verify(
+            sender => sender.Send(
+                It.Is<AddIndexingJobFileErrorCommand>(command =>
+                    command.IndexingJobId == indexingJob.Id
+                    && command.FileName == fileName
+                    && command.Message.Contains("Page 1: embedding failed")
+                    && (expectedStatus != BookIndexingStatus.Failed
+                        || command.Message.Contains("Page 2: embedding failed"))),
+                CancellationToken.None),
+            Times.Once);
+
+        if (expectedStatus == BookIndexingStatus.Failed)
+        {
+            Assert.Equal(
+                "IndexingJob.BookIndexingFailed",
+                Assert.Single(result.Errors).Code);
+            Assert.Null(replacedChunks);
+        }
+        else
+        {
+            Assert.False(result.IsError);
+            Assert.NotNull(replacedChunks);
+            Assert.Equal(10 - failedPageCount, replacedChunks.Chunks.Count);
+            fixture.Sender.Verify(
+                sender => sender.Send(
+                    It.IsAny<MarkBookIndexingFailedCommand>(),
+                    It.IsAny<CancellationToken>()),
+                Times.Never);
+        }
+    }
+
     [Fact]
     public async Task Execute_ProgressUpdateFails_ContinuesIndexing()
     {
@@ -496,7 +583,7 @@ public sealed class BookIndexingScenarioTests
             .OfType<UpdateIndexingJobProgressCommand>()
             .Select(command => command.Progress);
         Assert.Equal(
-            new[] { "1 of 2 pages indexed", "2 of 2 pages indexed" },
+            new[] { "1 of 2 pages processed", "2 of 2 pages processed" },
             progress);
     }
 

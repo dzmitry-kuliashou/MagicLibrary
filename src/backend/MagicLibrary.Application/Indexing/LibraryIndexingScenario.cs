@@ -102,6 +102,8 @@ public sealed class LibraryIndexingScenario(
             cancellationToken.ThrowIfCancellationRequested();
 
             string? fileError = null;
+            var pageErrors = new List<string>();
+            var tooManyPageErrors = false;
             try
             {
                 var startResult = await sender.Send(
@@ -123,51 +125,69 @@ public sealed class LibraryIndexingScenario(
                     for (var index = 0; index < usablePages.Length; index++)
                     {
                         var page = usablePages[index];
-                        var embeddingTask = embeddingGenerator.GenerateAsync(
-                            page.Text,
-                            cancellationToken);
-                        var keywordsTask = ExtractKeywordsAsync(book, page, cancellationToken);
-                        await Task.WhenAll(embeddingTask, keywordsTask);
-                        var embedding = await embeddingTask;
-                        keywords.AddRange(await keywordsTask);
-                        chunks.Add(new ReplaceDocumentChunkInput(
-                            index,
-                            page.PageNumber,
-                            page.Text,
-                            embedding));
+                        try
+                        {
+                            var embeddingTask = embeddingGenerator.GenerateAsync(
+                                page.Text,
+                                cancellationToken);
+                            var keywordsTask = ExtractKeywordsAsync(book, page, cancellationToken);
+                            await Task.WhenAll(embeddingTask, keywordsTask);
+                            var embedding = await embeddingTask;
+                            keywords.AddRange(await keywordsTask);
+                            chunks.Add(new ReplaceDocumentChunkInput(
+                                chunks.Count,
+                                page.PageNumber,
+                                page.Text,
+                                embedding));
+                        }
+                        catch (Exception exception) when (
+                            exception is not OperationCanceledException ||
+                            !cancellationToken.IsCancellationRequested)
+                        {
+                            pageErrors.Add($"Page {page.PageNumber}: {exception.Message}");
+                        }
+
+                        tooManyPageErrors = pageErrors.Count * 10L > usablePages.Length;
                         await sender.Send(
                             new UpdateIndexingJobProgressCommand(
                                 indexingJob.Id,
                                 $"Indexing book {completedAttempts + 1} of {booksToIndex.Count} "
-                                + $"({index + 1} of {usablePages.Length} pages indexed)"),
+                                + $"({index + 1} of {usablePages.Length} pages processed)"),
                             cancellationToken);
+                        if (tooManyPageErrors)
+                        {
+                            break;
+                        }
                     }
 
-                    var addKeywordsResult = await sender.Send(
-                        new AddBookKeywordsCommand(book.Id, keywords),
-                        cancellationToken);
-                    if (addKeywordsResult.IsError)
+                    if (!tooManyPageErrors)
                     {
-                        fileError = AppendErrorMessage(
-                            fileError,
-                            string.Join(
-                                "; ",
-                                addKeywordsResult.Errors.Select(error => error.Description)));
+                        var addKeywordsResult = await sender.Send(
+                            new AddBookKeywordsCommand(book.Id, keywords),
+                            cancellationToken);
+                        if (addKeywordsResult.IsError)
+                        {
+                            fileError = AppendErrorMessage(
+                                fileError,
+                                string.Join(
+                                    "; ",
+                                    addKeywordsResult.Errors.Select(error => error.Description)));
+                        }
+
+                        var replaceChunksResult = await sender.Send(
+                            new ReplaceDocumentChunksCommand(book.Id, chunks),
+                            cancellationToken);
+                        if (replaceChunksResult.IsError)
+                        {
+                            fileError = AppendErrorMessage(
+                                fileError,
+                                string.Join(
+                                    "; ",
+                                    replaceChunksResult.Errors.Select(error => error.Description)));
+                        }
                     }
 
-                    var replaceChunksResult = await sender.Send(
-                        new ReplaceDocumentChunksCommand(book.Id, chunks),
-                        cancellationToken);
-                    if (replaceChunksResult.IsError)
-                    {
-                        fileError = AppendErrorMessage(
-                            fileError,
-                            string.Join(
-                                "; ",
-                                replaceChunksResult.Errors.Select(error => error.Description)));
-                    }
-
-                    if (fileError is null)
+                    if (fileError is null && !tooManyPageErrors)
                     {
                         var markIndexedResult = await sender.Send(
                             new MarkBookIndexedCommand(book.Id, DateTimeOffset.UtcNow),
@@ -188,22 +208,44 @@ public sealed class LibraryIndexingScenario(
                 fileError = exception.Message;
             }
 
-            if (fileError is not null)
+            var pageErrorMessage = pageErrors.Count > 0
+                ? string.Join("; ", pageErrors)
+                : null;
+            if (fileError is not null || tooManyPageErrors)
             {
                 var failBookResult = await sender.Send(
                     new MarkBookIndexingFailedCommand(book.Id),
                     cancellationToken);
+                var failureMessage = AppendErrorMessage(
+                    fileError,
+                    pageErrorMessage ?? string.Empty);
                 if (failBookResult.IsError)
                 {
-                    fileError = AppendErrorMessage(
-                        fileError,
+                    failureMessage = AppendErrorMessage(
+                        failureMessage,
                         string.Join(
                             "; ",
                             failBookResult.Errors.Select(error => error.Description)));
                 }
 
                 var fileErrorResult = await sender.Send(
-                    new AddIndexingJobFileErrorCommand(indexingJob.Id, book.SourceFileName, fileError),
+                    new AddIndexingJobFileErrorCommand(
+                        indexingJob.Id,
+                        book.SourceFileName,
+                        failureMessage),
+                    cancellationToken);
+                if (fileErrorResult.IsError)
+                {
+                    return fileErrorResult.Errors;
+                }
+            }
+            else if (pageErrorMessage is not null)
+            {
+                var fileErrorResult = await sender.Send(
+                    new AddIndexingJobFileErrorCommand(
+                        indexingJob.Id,
+                        book.SourceFileName,
+                        pageErrorMessage),
                     cancellationToken);
                 if (fileErrorResult.IsError)
                 {

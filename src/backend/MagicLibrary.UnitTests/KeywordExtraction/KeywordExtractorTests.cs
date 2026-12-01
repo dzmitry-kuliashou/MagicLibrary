@@ -56,6 +56,24 @@ public sealed class KeywordExtractorTests
     }
 
     [Fact]
+    public async Task ExtractAsync_SanitizesInputAndKeywordsForTextStorage()
+    {
+        var prompt = string.Empty;
+        var extractor = CreateExtractor(
+            (messages, _, _) =>
+            {
+                prompt = Assert.Single(messages).Text;
+                return Task.FromResult(CreateResponse("semantic\0search", "odd\uD800keyword", "\0"));
+            });
+
+        var result = await extractor.ExtractAsync("Source\0 \uD800text.", CancellationToken.None);
+
+        Assert.DoesNotContain('\0', prompt);
+        Assert.DoesNotContain('\uD800', prompt);
+        Assert.Equal(["semantic search", "odd\uFFFDkeyword"], result);
+    }
+
+    [Fact]
     public async Task ExtractAsync_UsesPromptWithoutOverridingClientOptions()
     {
         const string text = "Source chunk.";

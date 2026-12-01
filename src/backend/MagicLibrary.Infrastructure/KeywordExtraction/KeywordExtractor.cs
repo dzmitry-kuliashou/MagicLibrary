@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MagicLibrary.Application.KeywordExtraction;
+using MagicLibrary.Application.TextProcessing;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Options;
 
@@ -14,6 +15,8 @@ public sealed class KeywordExtractor(
         string text,
         CancellationToken cancellationToken)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(text);
+        text = UnicodeTextSanitizer.Sanitize(text);
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
 
         var maxResults = options.Value.MaxResults;
@@ -58,7 +61,7 @@ public sealed class KeywordExtractor(
 
         return keywords
             .OfType<string>()
-            .Select(keyword => keyword.Trim())
+            .Select(keyword => UnicodeTextSanitizer.Sanitize(keyword).Trim())
             .Where(keyword =>
                 !string.IsNullOrWhiteSpace(keyword) &&
                 CountWords(keyword) <= KeywordExtractionOptions.MaximumPhraseWords)
