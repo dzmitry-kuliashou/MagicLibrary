@@ -135,6 +135,12 @@ public sealed class LibraryIndexingScenario(
                             page.PageNumber,
                             page.Text,
                             embedding));
+                        await sender.Send(
+                            new UpdateIndexingJobProgressCommand(
+                                indexingJob.Id,
+                                $"Indexing book {completedAttempts + 1} of {booksToIndex.Count} "
+                                + $"({index + 1} of {usablePages.Length} pages indexed)"),
+                            cancellationToken);
                     }
 
                     var addKeywordsResult = await sender.Send(
@@ -206,11 +212,6 @@ public sealed class LibraryIndexingScenario(
             }
 
             completedAttempts++;
-            await sender.Send(
-                new UpdateIndexingJobProgressCommand(
-                    indexingJob.Id,
-                    $"{completedAttempts} of {booksToIndex.Count} books indexed"),
-                cancellationToken);
         }
 
         return Result.Success;

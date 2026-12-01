@@ -465,6 +465,14 @@ public sealed class LibraryIndexingScenarioTests
         ConfigureSuccessfulIndexing(sender, successfulBook, failedBook);
         sender
             .Setup(service => service.Send(
+                It.Is<ReplaceDocumentChunksCommand>(command =>
+                    command.BookId == failedBook.Id),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Error.Failure(
+                "DocumentChunks.ReplaceFailed",
+                "Chunk replacement failed."));
+        sender
+            .Setup(service => service.Send(
                 It.IsAny<UpdateIndexingJobProgressCommand>(),
                 It.IsAny<CancellationToken>()))
             .Returns((UpdateIndexingJobProgressCommand command, CancellationToken _) =>
@@ -483,8 +491,7 @@ public sealed class LibraryIndexingScenarioTests
             temporaryDirectory.Path,
             extractor.Object,
             bookReadRepository.Object,
-            sender.Object,
-            "Failing page");
+            sender.Object);
 
         var result = await scenario.ExecuteAsync(
             IndexingJob.Create(null),
@@ -495,7 +502,10 @@ public sealed class LibraryIndexingScenarioTests
         Assert.Equal(BookIndexingStatus.Failed, failedBook.IndexingStatus);
         Assert.Equal(BookIndexingStatus.Indexed, skippedBook.IndexingStatus);
         Assert.Equal(
-            ["1 of 2 books indexed", "2 of 2 books indexed"],
+            [
+                "Indexing book 1 of 2 (1 of 1 pages indexed)",
+                "Indexing book 2 of 2 (1 of 1 pages indexed)"
+            ],
             progressUpdates);
         sender.Verify(service => service.Send(
             It.IsAny<MarkBookIndexingStartedCommand>(),
@@ -536,9 +546,19 @@ public sealed class LibraryIndexingScenarioTests
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(book);
 
+        var progressUpdates = new List<string>();
         ReplaceDocumentChunksCommand? replacedChunks = null;
         var sender = new Mock<ISender>();
         ConfigureSuccessfulIndexing(sender, book);
+        sender
+            .Setup(service => service.Send(
+                It.IsAny<UpdateIndexingJobProgressCommand>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((UpdateIndexingJobProgressCommand command, CancellationToken _) =>
+            {
+                progressUpdates.Add(command.Progress);
+                return Task.FromResult<ErrorOr<IndexingJob>>(IndexingJob.Create(null));
+            });
         sender
             .Setup(service => service.Send(
                 It.IsAny<ReplaceDocumentChunksCommand>(),
@@ -563,6 +583,12 @@ public sealed class LibraryIndexingScenarioTests
         Assert.NotNull(replacedChunks);
         Assert.Equal(book.Id, replacedChunks.BookId);
         Assert.Equal(BookIndexingStatus.Indexed, book.IndexingStatus);
+        Assert.Equal(
+            [
+                "Indexing book 1 of 1 (1 of 2 pages indexed)",
+                "Indexing book 1 of 1 (2 of 2 pages indexed)"
+            ],
+            progressUpdates);
         Assert.Equal(new[] { "first", "last" }, book.Keywords.OrderBy(keyword => keyword));
         Assert.Collection(
             replacedChunks.Chunks,
