@@ -32,7 +32,7 @@ export function BooksPage() {
           </Alert>
         )}
       </div>
-      <div className="app-content">
+      <div className="app-content" aria-busy={indexing.isMatchingJobActive}>
         <div className="library-books-column">
           <div className="indexing-mask-container">
             <BooksTable
@@ -54,11 +54,6 @@ export function BooksPage() {
               runningJobError={indexing.runningJobError}
               onRetryRunningJobCheck={indexing.retryRunningJobCheck}
             />
-            {indexing.isMatchingJobActive && (
-              <IndexingJobMask
-                progress={indexing.matchingJob?.progress ?? null}
-              />
-            )}
           </div>
           <ConversationHistory
             conversations={history.conversations}
@@ -85,6 +80,11 @@ export function BooksPage() {
             void history.reload();
           }}
         />
+        {indexing.isMatchingJobActive && (
+          <IndexingJobMask
+            progress={indexing.matchingJob?.progress ?? null}
+          />
+        )}
       </div>
     </main>
   );
