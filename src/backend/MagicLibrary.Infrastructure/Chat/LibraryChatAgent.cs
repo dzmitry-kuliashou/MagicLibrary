@@ -18,29 +18,34 @@ public sealed class LibraryChatAgent(
         ArgumentNullException.ThrowIfNull(messages);
 
         var context = await contextSelector.SelectAsync(messages, cancellationToken);
-        IReadOnlyCollection<Guid>? bookIds;
-        if (requestedBookId is { } explicitBookId)
+        IReadOnlyList<RetrievedLibraryChunk> chunks = [];
+        if (context.RequiresBookRetrieval)
         {
-            bookIds = [explicitBookId];
-        }
-        else
-        {
-            var latestUserMessage = context.Messages.Last(message => message.Role == MessageRole.User);
-            var bookMatches = await libraryChatSearch.SearchBooksAsync(
-                latestUserMessage.Content,
+            IReadOnlyCollection<Guid>? bookIds;
+            if (requestedBookId is { } explicitBookId)
+            {
+                bookIds = [explicitBookId];
+            }
+            else
+            {
+                var latestUserMessage = context.Messages.Last(message => message.Role == MessageRole.User);
+                var bookMatches = await libraryChatSearch.SearchBooksAsync(
+                    latestUserMessage.Content,
+                    cancellationToken);
+                var selectedBookIds = context.PriorSourceReferences
+                    .Select(sourceReference => sourceReference.BookId)
+                    .Concat(bookMatches)
+                    .Distinct()
+                    .ToArray();
+                bookIds = selectedBookIds.Length > 0 ? selectedBookIds : null;
+            }
+
+            chunks = await libraryChatSearch.SearchChunksAsync(
+                context.RetrievalQuery,
+                bookIds,
                 cancellationToken);
-            var selectedBookIds = context.PriorSourceReferences
-                .Select(sourceReference => sourceReference.BookId)
-                .Concat(bookMatches)
-                .Distinct()
-                .ToArray();
-            bookIds = selectedBookIds.Length > 0 ? selectedBookIds : null;
         }
 
-        var chunks = await libraryChatSearch.SearchChunksAsync(
-            context.RetrievalQuery,
-            bookIds,
-            cancellationToken);
         var sourceReferences = chunks
             .Select(chunk => chunk.SourceReference)
             .OfType<SourceReference>()

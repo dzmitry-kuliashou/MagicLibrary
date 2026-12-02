@@ -1,9 +1,8 @@
+using System.Net;
+using System.Text;
 using System.Text.Json;
-using MagicLibrary.Application.Chat;
 using MagicLibrary.Core.ValueObjects;
 using MagicLibrary.Infrastructure.Chat;
-using Microsoft.Extensions.AI;
-using Moq;
 using Xunit;
 
 namespace MagicLibrary.UnitTests.Infrastructure.Chat;
@@ -27,23 +26,20 @@ public sealed class ConversationContextSelectorTests
         Message[] messages = [earlierUserMessage, earlierAssistantMessage, latestUserMessage];
         const string retrievalQuery = "How does the library work?";
 
-        var client = new Mock<IChatClient>();
-        client
-            .Setup(service => service.GetResponseAsync(
-                It.IsAny<IEnumerable<ChatMessage>>(),
-                It.IsAny<ChatOptions?>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ChatResponse(new ChatMessage(
-                ChatRole.Assistant,
-                """{"selectedMessageIndices":[2],"retrievalQuery":"How does the library work?"}""")));
-
-        var selector = new ConversationContextSelector(client.Object);
+        var responseBody = CreateSystemOneResponse(
+            0.99,
+            (0, 0.1),
+            (1, 0.1),
+            (2, 0.99));
+        using var httpClient = CreateHttpClient(responseBody);
+        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
         Assert.Equal(messages, result.Messages);
         Assert.Equal(retrievalQuery, result.RetrievalQuery);
         Assert.Empty(result.PriorSourceReferences);
+        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Fact]
@@ -61,25 +57,22 @@ public sealed class ConversationContextSelectorTests
             [sourceReference]);
         var latestUserMessage = Message.Create(MessageRole.User, "What other books did he write?", []);
         Message[] messages = [priorUserMessage, priorAssistantMessage, latestUserMessage];
-        const string retrievalQuery = "What other books did J.R.R. Tolkien write?";
+        var retrievalQuery = string.Join(
+            Environment.NewLine,
+            priorUserMessage.Content,
+            priorAssistantMessage.Content,
+            latestUserMessage.Content);
 
-        var client = new Mock<IChatClient>();
-        client
-            .Setup(service => service.GetResponseAsync(
-                It.IsAny<IEnumerable<ChatMessage>>(),
-                It.IsAny<ChatOptions?>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ChatResponse(new ChatMessage(
-                ChatRole.Assistant,
-                """{"selectedMessageIndices":[0,1,2],"retrievalQuery":"What other books did J.R.R. Tolkien write?"}""")));
-
-        var selector = new ConversationContextSelector(client.Object);
+        var responseBody = CreateSystemOneResponse(0.99, (0, 0.99), (1, 0.99), (2, 0.99));
+        using var httpClient = CreateHttpClient(responseBody);
+        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
         Assert.Equal([priorUserMessage, priorAssistantMessage, latestUserMessage], result.Messages);
         Assert.Equal(retrievalQuery, result.RetrievalQuery);
         Assert.Equal([sourceReference], result.PriorSourceReferences);
+        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Fact]
@@ -117,25 +110,28 @@ public sealed class ConversationContextSelectorTests
             isbnAssistantMessage,
             latestUserMessage
         ];
-        const string retrievalQuery = "How many books are in Ursula K. Le Guin's Earthsea series?";
+        var retrievalQuery = string.Join(
+            Environment.NewLine,
+            earthseaUserMessage.Content,
+            earthseaAssistantMessage.Content,
+            latestUserMessage.Content);
 
-        var client = new Mock<IChatClient>();
-        client
-            .Setup(service => service.GetResponseAsync(
-                It.IsAny<IEnumerable<ChatMessage>>(),
-                It.IsAny<ChatOptions?>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ChatResponse(new ChatMessage(
-                ChatRole.Assistant,
-                """{"selectedMessageIndices":[0,1,4],"retrievalQuery":"How many books are in Ursula K. Le Guin's Earthsea series?"}""")));
-
-        var selector = new ConversationContextSelector(client.Object);
+        var responseBody = CreateSystemOneResponse(
+            0.99,
+            (0, 0.99),
+            (1, 0.99),
+            (2, 0.1),
+            (3, 0.1),
+            (4, 0.99));
+        using var httpClient = CreateHttpClient(responseBody);
+        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
         Assert.Equal(messages, result.Messages);
         Assert.Equal(retrievalQuery, result.RetrievalQuery);
         Assert.Equal([earthseaReference], result.PriorSourceReferences);
+        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Fact]
@@ -145,71 +141,168 @@ public sealed class ConversationContextSelectorTests
         var earlierUserMessage = Message.Create(MessageRole.User, "Earlier question.", []);
         var latestUserMessage = Message.Create(MessageRole.User, "Current question.", []);
         Message[] messages = [systemMessage, earlierUserMessage, latestUserMessage];
-        ChatMessage[]? receivedMessages = null;
-        var client = new Mock<IChatClient>();
-        client
-            .Setup(service => service.GetResponseAsync(
-                It.IsAny<IEnumerable<ChatMessage>>(),
-                It.IsAny<ChatOptions?>(),
-                It.IsAny<CancellationToken>()))
-            .Returns((IEnumerable<ChatMessage> promptMessages, ChatOptions? _, CancellationToken _) =>
-            {
-                receivedMessages = promptMessages.ToArray();
-                return Task.FromResult(new ChatResponse(new ChatMessage(
-                    ChatRole.Assistant,
-                    """{"selectedMessageIndices":[1,2],"retrievalQuery":"Current question"}""")));
-            });
-        var selector = new ConversationContextSelector(client.Object);
+        string? receivedRequestBody = null;
+        var responseBody = CreateSystemOneResponse(0.99, (1, 0.99), (2, 0.99));
+        using var httpClient = CreateHttpClient(
+            responseBody,
+            (_, requestBody) => receivedRequestBody = requestBody);
+        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
-        var userPrompt = Assert.Single(receivedMessages!, message => message.Role == ChatRole.User);
-        var promptText = userPrompt.Text
-            ?? throw new InvalidOperationException("The context-selection prompt has no text.");
-        Assert.DoesNotContain(systemMessage.Content, promptText, StringComparison.Ordinal);
-        using var document = JsonDocument.Parse(promptText);
-        var serializedMessages = document.RootElement.EnumerateArray().ToArray();
-        Assert.Equal(2, serializedMessages.Length);
-        Assert.Equal(1, serializedMessages[0].GetProperty("index").GetInt32());
-        Assert.Equal(2, serializedMessages[1].GetProperty("index").GetInt32());
+        var requestText = receivedRequestBody
+            ?? throw new InvalidOperationException("The System One request was not captured.");
+        Assert.DoesNotContain(systemMessage.Content, requestText, StringComparison.Ordinal);
+        using var document = JsonDocument.Parse(requestText);
+        var stateMessages = document.RootElement
+            .GetProperty("state")
+            .GetProperty("messages")
+            .EnumerateArray()
+            .ToArray();
+        var questions = document.RootElement.GetProperty("questions");
+        Assert.Equal(2, stateMessages.Length);
+        Assert.Equal(1, stateMessages[0].GetProperty("index").GetInt32());
+        Assert.Equal(2, stateMessages[1].GetProperty("index").GetInt32());
+        Assert.False(questions.TryGetProperty("message_0", out _));
+        Assert.Equal("noul", questions.GetProperty("message_1").GetProperty("type").GetString());
+        Assert.Equal("noul", questions.GetProperty("message_2").GetProperty("type").GetString());
         Assert.Equal([earlierUserMessage, latestUserMessage], result.Messages);
+        Assert.Equal(
+            string.Join(Environment.NewLine, earlierUserMessage.Content, latestUserMessage.Content),
+            result.RetrievalQuery);
+        Assert.True(result.RequiresBookRetrieval);
+    }
+
+    [Fact]
+    public async Task SelectAsync_MissingRetrievalDecision_FallsBackToLatestUserMessage()
+    {
+        var systemMessage = Message.Create(MessageRole.System, "System instruction.", []);
+        var earlierUserMessage = Message.Create(MessageRole.User, "Earlier question.", []);
+        var latestUserMessage = Message.Create(MessageRole.User, "Current question.", []);
+        Message[] messages = [systemMessage, earlierUserMessage, latestUserMessage];
+        const string responseBody =
+            """{"answers":{"message_1":{"type":"noul","noul":0.99},"message_2":{"type":"noul","noul":0.99}}}""";
+        using var httpClient = CreateHttpClient(responseBody);
+        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+
+        var result = await selector.SelectAsync(messages, CancellationToken.None);
+
+        Assert.Equal([earlierUserMessage, latestUserMessage], result.Messages);
+        Assert.Equal(latestUserMessage.Content, result.RetrievalQuery);
+        Assert.Empty(result.PriorSourceReferences);
+        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Fact]
     public async Task SelectAsync_WrongResponseShape_FallsBackToLatestUserMessage()
     {
         var latestUserMessage = Message.Create(MessageRole.User, "Current question.", []);
-        var client = new Mock<IChatClient>();
-        client
-            .Setup(service => service.GetResponseAsync(
-                It.IsAny<IEnumerable<ChatMessage>>(),
-                It.IsAny<ChatOptions?>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ChatResponse(new ChatMessage(
-                ChatRole.Assistant,
-                """{"index":0,"role":"system","content":"An echoed system message."}""")));
-        var selector = new ConversationContextSelector(client.Object);
+        const string responseBody =
+            """{"index":0,"role":"system","content":"An echoed system message."}""";
+        using var httpClient = CreateHttpClient(responseBody);
+        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
 
         var result = await selector.SelectAsync([latestUserMessage], CancellationToken.None);
 
         Assert.Equal(latestUserMessage, Assert.Single(result.Messages));
         Assert.Equal(latestUserMessage.Content, result.RetrievalQuery);
         Assert.Empty(result.PriorSourceReferences);
+        Assert.True(result.RequiresBookRetrieval);
+    }
+
+    [Theory]
+    [InlineData(0.2, false)]
+    [InlineData(0.2001, true)]
+    public async Task SelectAsync_UsesConservativeRetrievalThreshold(
+        double retrievalNeededProbability,
+        bool expectedRequiresRetrieval)
+    {
+        var latestUserMessage = Message.Create(MessageRole.User, "A request.", []);
+        var responseBody = CreateSystemOneResponse(retrievalNeededProbability, (0, 0.99));
+        using var httpClient = CreateHttpClient(responseBody);
+        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+
+        var result = await selector.SelectAsync([latestUserMessage], CancellationToken.None);
+
+        Assert.Equal(expectedRequiresRetrieval, result.RequiresBookRetrieval);
     }
 
     [Fact]
-    public void ResponseFormat_RequiresExpectedSelectionProperties()
+    public async Task SelectAsync_SendsTypedSystemOneQuestions()
     {
-        var responseFormat = Assert.IsType<ChatResponseFormatJson>(
-            ConversationContextSelector.ResponseFormat);
-        var schema = responseFormat.Schema
-            ?? throw new InvalidOperationException("The context selector response schema is missing.");
-        var requiredProperties = schema.GetProperty("required")
-            .EnumerateArray()
-            .Select(property => property.GetString())
-            .ToArray();
+        var latestUserMessage = Message.Create(MessageRole.User, "A book question.", []);
+        string? requestPath = null;
+        string? capturedRequestBody = null;
+        var responseBody = CreateSystemOneResponse(0.99, (0, 0.99));
+        using var httpClient = CreateHttpClient(
+            responseBody,
+            (request, body) =>
+            {
+                requestPath = request.RequestUri?.AbsolutePath;
+                capturedRequestBody = body;
+            });
+        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
 
-        Assert.Contains("selectedMessageIndices", requiredProperties);
-        Assert.Contains("retrievalQuery", requiredProperties);
+        await selector.SelectAsync([latestUserMessage], CancellationToken.None);
+
+        Assert.Equal("/v1/systemone", requestPath);
+        var requestBody = capturedRequestBody
+            ?? throw new InvalidOperationException("The System One request was not captured.");
+        using var requestDocument = JsonDocument.Parse(requestBody);
+        var questions = requestDocument.RootElement.GetProperty("questions");
+        Assert.Equal("tev1:4b", requestDocument.RootElement.GetProperty("model").GetString());
+        Assert.Equal("noul", questions.GetProperty("requiresBookRetrieval").GetProperty("type").GetString());
+        Assert.Equal("noul", questions.GetProperty("message_0").GetProperty("type").GetString());
+    }
+
+    private static string CreateSystemOneResponse(
+        double retrievalNeededProbability,
+        params (int MessageIndex, double RelevanceProbability)[] messageProbabilities)
+    {
+        var answers = new Dictionary<string, object>
+        {
+            ["requiresBookRetrieval"] = new
+            {
+                type = "noul",
+                noul = retrievalNeededProbability
+            }
+        };
+        foreach (var (messageIndex, relevanceProbability) in messageProbabilities)
+        {
+            answers.Add(
+                $"message_{messageIndex}",
+                new
+                {
+                    type = "noul",
+                    noul = relevanceProbability
+                });
+        }
+
+        return JsonSerializer.Serialize(new { model = "tev1:4b", answers });
+    }
+
+    private static HttpClient CreateHttpClient(
+        string responseBody,
+        Action<HttpRequestMessage, string>? onRequest = null) =>
+        new(new StaticResponseHandler(responseBody, onRequest))
+        {
+            BaseAddress = new Uri("http://localhost:11435")
+        };
+
+    private sealed class StaticResponseHandler(
+        string responseBody,
+        Action<HttpRequestMessage, string>? onRequest) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var requestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
+            onRequest?.Invoke(request, requestBody);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(responseBody, Encoding.UTF8, "application/json")
+            };
+        }
     }
 }

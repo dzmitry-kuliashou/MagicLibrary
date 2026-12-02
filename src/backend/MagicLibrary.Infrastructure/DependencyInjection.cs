@@ -133,17 +133,24 @@ public static class DependencyInjection
             httpClient.BaseAddress = chatBaseAddress;
             httpClient.Timeout = TimeSpan.FromSeconds(chatTimeoutSeconds);
         });
+        services.AddHttpClient("OllamaSystemOne", (_, httpClient) =>
+        {
+            httpClient.BaseAddress = chatBaseAddress;
+            httpClient.Timeout = TimeSpan.FromSeconds(chatTimeoutSeconds);
+        });
         services.AddTransient<IChatClient>(serviceProvider =>
             CreateChatClient(serviceProvider, chatModel));
         services.AddTransient<IConversationContextSelector>(serviceProvider =>
         {
             var options = serviceProvider.GetRequiredService<IOptions<LibraryChatOptions>>().Value;
+            var contextSelectionModel = string.IsNullOrWhiteSpace(options.ContextSelection.Model)
+                ? chatModel
+                : options.ContextSelection.Model;
             return new ConversationContextSelector(
-                CreateChatClient(
-                    serviceProvider,
-                    chatModel,
-                    options.ContextSelection,
-                    ConversationContextSelector.ResponseFormat));
+                serviceProvider
+                    .GetRequiredService<IHttpClientFactory>()
+                    .CreateClient("OllamaSystemOne"),
+                contextSelectionModel);
         });
         services.AddTransient<IBookSearchTermExtractor>(serviceProvider =>
         {

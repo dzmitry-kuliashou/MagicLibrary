@@ -15,6 +15,8 @@ public sealed class LibraryChatOptions
 
 public sealed class LibraryChatStageOptions
 {
+    public string? Model { get; set; }
+
     public int MaxOutputTokens { get; set; }
 
     public ReasoningEffort ReasoningEffort { get; set; } = ReasoningEffort.None;
