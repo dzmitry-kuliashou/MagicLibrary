@@ -56,7 +56,7 @@ Keyword extraction requests structured JSON, disables model thinking, limits eac
 
 ## Run the API directly
 
-`src/backend/MagicLibrary.Api/appsettings.json` contains non-production localhost defaults for PostgreSQL, chat, and embedding settings. The chat defaults are `http://localhost:11435` and `qwen3:4b`; the embedding defaults are `http://localhost:11435`, `nomic-embed-text:latest`, and 768 dimensions. Override them with .NET environment variables as needed. For example, in PowerShell:
+`src/backend/MagicLibrary.Api/appsettings.json` contains non-production localhost defaults for PostgreSQL, chat, and embedding settings. The chat defaults are `http://localhost:11435`, `qwen3:4b`, and a 90-second HTTP timeout (`Chat:TimeoutSeconds`); the embedding defaults are `http://localhost:11435`, `nomic-embed-text:latest`, and 768 dimensions. Override them with .NET environment variables as needed. For example, in PowerShell:
 
 Direct API runs and the local launch profile use `http://localhost:5100` by default. Stop the Compose API service before starting the API from the IDE on the same port.
 
@@ -67,6 +67,7 @@ $env:ConnectionStrings__MagicLibrary = "Host=localhost;Port=5432;Database=magicl
 $env:Embedding__Provider = "Ollama"
 $env:Chat__BaseUrl = "http://localhost:11435"
 $env:Chat__Model = "qwen3:4b"
+$env:Chat__TimeoutSeconds = "90"
 $env:Embedding__BaseUrl = "http://localhost:11435"
 $env:Embedding__Model = "nomic-embed-text:latest"
 $env:Embedding__Dimensions = "768"

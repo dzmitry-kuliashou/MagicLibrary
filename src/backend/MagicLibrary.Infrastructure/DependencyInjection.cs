@@ -122,10 +122,16 @@ public static class DependencyInjection
             throw new InvalidOperationException("Chat:Model must be configured.");
         }
 
+        var chatTimeoutSeconds = configuration.GetValue<int?>("Chat:TimeoutSeconds") ?? 90;
+        if (chatTimeoutSeconds <= 0)
+        {
+            throw new InvalidOperationException("Chat:TimeoutSeconds must be greater than zero.");
+        }
+
         services.AddHttpClient("OllamaChat", (_, httpClient) =>
         {
             httpClient.BaseAddress = chatBaseAddress;
-            httpClient.Timeout = TimeSpan.FromSeconds(60);
+            httpClient.Timeout = TimeSpan.FromSeconds(chatTimeoutSeconds);
         });
         services.AddTransient<IChatClient>(serviceProvider =>
             CreateChatClient(serviceProvider, chatModel));
