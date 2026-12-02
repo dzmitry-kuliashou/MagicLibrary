@@ -11,7 +11,7 @@ namespace MagicLibrary.UnitTests.Infrastructure.Chat;
 public sealed class ConversationContextSelectorTests
 {
     [Fact]
-    public async Task SelectAsync_IndependentQuestion_UsesOnlyLatestUserMessage()
+    public async Task SelectAsync_IndependentQuestion_ReturnsAllHistory()
     {
         var sourceReference = SourceReference.Create(
             Guid.NewGuid(),
@@ -41,7 +41,7 @@ public sealed class ConversationContextSelectorTests
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
-        Assert.Equal(latestUserMessage, Assert.Single(result.Messages));
+        Assert.Equal(messages, result.Messages);
         Assert.Equal(retrievalQuery, result.RetrievalQuery);
         Assert.Empty(result.PriorSourceReferences);
     }
@@ -83,7 +83,7 @@ public sealed class ConversationContextSelectorTests
     }
 
     [Fact]
-    public async Task SelectAsync_FollowUpNeedsOlderContext_IncludesOnlyRelevantOlderTurns()
+    public async Task SelectAsync_FollowUpNeedsOlderContext_ReturnsAllHistory()
     {
         var earthseaReference = SourceReference.Create(
             Guid.NewGuid(),
@@ -133,7 +133,7 @@ public sealed class ConversationContextSelectorTests
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
-        Assert.Equal([earthseaUserMessage, earthseaAssistantMessage, latestUserMessage], result.Messages);
+        Assert.Equal(messages, result.Messages);
         Assert.Equal(retrievalQuery, result.RetrievalQuery);
         Assert.Equal([earthseaReference], result.PriorSourceReferences);
     }
