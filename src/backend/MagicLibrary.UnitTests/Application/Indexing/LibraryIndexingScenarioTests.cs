@@ -8,7 +8,6 @@ using MagicLibrary.Application.PdfProcessing;
 using MagicLibrary.Core.Aggregates;
 using MagicLibrary.Core.Repositories.Documents;
 using MediatR;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
@@ -390,8 +389,8 @@ public sealed class LibraryIndexingScenarioTests
                 service => service.Send(
                     It.Is<AddIndexingJobFileErrorCommand>(command =>
                         command.FileName == fileName
-                        && command.Message.Contains("Page 1: embedding failed")
-                        && command.Message.Contains("Page 2: embedding failed")),
+                        && command.Message.Contains("Page 1, chunk 1: embedding failed")
+                        && command.Message.Contains("Page 2, chunk 1: embedding failed")),
                     CancellationToken.None),
                 Times.Once);
         }
@@ -403,10 +402,100 @@ public sealed class LibraryIndexingScenarioTests
                 service => service.Send(
                     It.Is<AddIndexingJobFileErrorCommand>(command =>
                         command.FileName == fileName
-                        && command.Message.Contains("Page 1: embedding failed")),
+                        && command.Message.Contains("Page 1, chunk 1: embedding failed")),
                     CancellationToken.None),
                 Times.Once);
         }
+    }
+
+    [Fact]
+    public async Task Execute_ChunkEmbeddingFails_RetainsSuccessfulChunksAndReportsEachFailure()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        const string fileName = "partially-failed-chunks.pdf";
+        const string firstPageText = "abcdefghij";
+        var filePath = Path.Combine(temporaryDirectory.Path, fileName);
+        await File.WriteAllTextAsync(filePath, "PDF fixture");
+        var extraction = new PdfTextExtractionResult(
+            new[]
+            {
+                new PdfTextExtractionPage(1, firstPageText)
+            }.Concat(Enumerable.Range(2, 9)
+                .Select(pageNumber => new PdfTextExtractionPage(pageNumber, $"p{pageNumber}")))
+                .ToArray(),
+            "Partially failed title",
+            "Partially failed author");
+        var extractor = new Mock<IPdfTextExtractor>();
+        extractor
+            .Setup(service => service.ExtractAsync(filePath, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(extraction);
+
+        var book = Book.Create(
+            fileName,
+            "Partially failed title",
+            "Partially failed author",
+            "partially-failed-hash",
+            DateTimeOffset.UtcNow);
+        var bookReadRepository = new Mock<IBookReadRepository>();
+        bookReadRepository
+            .Setup(repository => repository.FindByFileName(
+                fileName,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(book);
+
+        ReplaceDocumentChunksCommand? replacedChunks = null;
+        var sender = new Mock<ISender>();
+        ConfigureSuccessfulIndexing(sender, book);
+        sender
+            .Setup(service => service.Send(
+                It.IsAny<ReplaceDocumentChunksCommand>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((ReplaceDocumentChunksCommand command, CancellationToken _) =>
+            {
+                replacedChunks = command;
+                return Task.FromResult<ErrorOr<Success>>(Result.Success);
+            });
+
+        var embeddingGenerator = new Mock<IEmbeddingGenerator>();
+        var scenario = CreateScenario(
+            temporaryDirectory.Path,
+            extractor.Object,
+            bookReadRepository.Object,
+            sender.Object,
+            chunkingOptions: new TextChunkingOptions
+            {
+                MaxChunkCharacters = 4,
+                OverlapCharacters = 0
+            },
+            embeddingGeneratorMock: embeddingGenerator);
+        embeddingGenerator
+            .Setup(generator => generator.GenerateAsync("abcd", CancellationToken.None))
+            .Returns(Task.FromException<IReadOnlyList<float>>(
+                new InvalidOperationException("first chunk failed")));
+        embeddingGenerator
+            .Setup(generator => generator.GenerateAsync("ij", CancellationToken.None))
+            .Returns(Task.FromException<IReadOnlyList<float>>(
+                new InvalidOperationException("last chunk failed")));
+
+        var result = await scenario.ExecuteAsync(
+            IndexingJob.Create(null),
+            CancellationToken.None);
+
+        Assert.False(result.IsError);
+        Assert.Equal(BookIndexingStatus.Indexed, book.IndexingStatus);
+        Assert.NotNull(replacedChunks);
+        Assert.Equal(
+            new[] { "efgh", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10" },
+            replacedChunks.Chunks.Select(chunk => chunk.Content));
+        Assert.Equal(
+            Enumerable.Range(0, 10),
+            replacedChunks.Chunks.Select(chunk => chunk.ChunkIndex));
+        var fileError = Assert.Single(sender.Invocations
+            .Select(invocation => invocation.Arguments[0])
+            .OfType<AddIndexingJobFileErrorCommand>());
+        Assert.Contains("Page 1, chunk 1: first chunk failed", fileError.Message);
+        Assert.Contains("Page 1, chunk 3: last chunk failed", fileError.Message);
+        Assert.DoesNotContain("Page 2,", fileError.Message);
     }
 
     [Fact]
@@ -715,15 +804,201 @@ public sealed class LibraryIndexingScenarioTests
             CancellationToken.None), Times.Once);
     }
 
+    [Fact]
+    public async Task Execute_LongPage_CreatesChunksWithPageNumbersAndSequentialIndexes()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        const string fileName = "long-page-book.pdf";
+        const string firstPageText = "first";
+        const string longPageText = "abcdefghijklmnop";
+        const string lastPageText = "next";
+        var filePath = Path.Combine(temporaryDirectory.Path, fileName);
+        await File.WriteAllTextAsync(filePath, "PDF fixture");
+        var extraction = new PdfTextExtractionResult(
+            [
+                new PdfTextExtractionPage(1, firstPageText),
+                new PdfTextExtractionPage(2, longPageText),
+                new PdfTextExtractionPage(3, lastPageText)
+            ],
+            "Extracted title",
+            "Extracted author");
+        var extractor = new Mock<IPdfTextExtractor>();
+        extractor
+            .Setup(service => service.ExtractAsync(filePath, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(extraction);
+
+        var book = Book.Create(
+            fileName,
+            "Extracted title",
+            "Extracted author",
+            "content-hash",
+            DateTimeOffset.UtcNow);
+        var bookReadRepository = new Mock<IBookReadRepository>();
+        bookReadRepository
+            .Setup(repository => repository.FindByFileName(
+                fileName,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(book);
+
+        ReplaceDocumentChunksCommand? replacedChunks = null;
+        var sender = new Mock<ISender>();
+        ConfigureSuccessfulIndexing(sender, book);
+        sender
+            .Setup(service => service.Send(
+                It.IsAny<ReplaceDocumentChunksCommand>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((ReplaceDocumentChunksCommand command, CancellationToken _) =>
+            {
+                replacedChunks = command;
+                return Task.FromResult<ErrorOr<Success>>(Result.Success);
+            });
+
+        var embeddingGenerator = new Mock<IEmbeddingGenerator>();
+        embeddingGenerator
+            .Setup(generator => generator.GenerateAsync(
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyList<float>)[1f, 2f]);
+        var keywordExtractor = new Mock<IKeywordExtractor>();
+        keywordExtractor
+            .Setup(service => service.ExtractAsync(
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((string text, CancellationToken _) =>
+                Task.FromResult<IReadOnlyList<string>>([text]));
+
+        var scenario = CreateScenario(
+            temporaryDirectory.Path,
+            extractor.Object,
+            bookReadRepository.Object,
+            sender.Object,
+            chunkingOptions: new TextChunkingOptions
+            {
+                MaxChunkCharacters = 10,
+                OverlapCharacters = 2
+            },
+            embeddingGeneratorMock: embeddingGenerator,
+            keywordExtractorMock: keywordExtractor);
+
+        var result = await scenario.ExecuteAsync(
+            IndexingJob.Create(null),
+            CancellationToken.None);
+
+        Assert.False(result.IsError);
+        Assert.NotNull(replacedChunks);
+        Assert.Equal(book.Id, replacedChunks.BookId);
+        Assert.Equal(
+            new[] { "firstab", "stabcdefgh", "ghijklmnop", "opne", "opnext" },
+            replacedChunks.Chunks.Select(chunk => chunk.Content));
+        Assert.Equal(
+            new[] { 1, 2, 2, 2, 3 },
+            replacedChunks.Chunks.Select(chunk => chunk.PageNumber));
+        Assert.Equal(
+            new[] { 0, 1, 2, 3, 4 },
+            replacedChunks.Chunks.Select(chunk => chunk.ChunkIndex));
+        Assert.Equal(
+            new[] { "firstab", "stabcdefgh", "ghijklmnop", "opne", "opnext" },
+            embeddingGenerator.Invocations
+                .Select(invocation => invocation.Arguments[0])
+                .OfType<string>());
+        keywordExtractor.Verify(
+            service => service.ExtractAsync(firstPageText, CancellationToken.None),
+            Times.Once);
+        keywordExtractor.Verify(
+            service => service.ExtractAsync(longPageText, CancellationToken.None),
+            Times.Once);
+        keywordExtractor.Verify(
+            service => service.ExtractAsync(lastPageText, CancellationToken.None),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Execute_ChunkEmbeddingCancellation_PropagatesAndDoesNotMarkBookFailed()
+    {
+        using var temporaryDirectory = new TemporaryDirectory();
+        using var cancellationTokenSource = new CancellationTokenSource();
+        const string fileName = "cancelled-book.pdf";
+        var filePath = Path.Combine(temporaryDirectory.Path, fileName);
+        await File.WriteAllTextAsync(filePath, "PDF fixture");
+        var extractor = new Mock<IPdfTextExtractor>();
+        extractor
+            .Setup(service => service.ExtractAsync(filePath, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PdfTextExtractionResult(
+                [new PdfTextExtractionPage(1, "abcdefgh")],
+                "Cancelled title",
+                "Cancelled author"));
+
+        var book = Book.Create(
+            fileName,
+            "Cancelled title",
+            "Cancelled author",
+            "cancelled-hash",
+            DateTimeOffset.UtcNow);
+        var bookReadRepository = new Mock<IBookReadRepository>();
+        bookReadRepository
+            .Setup(repository => repository.FindByFileName(
+                fileName,
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(book);
+
+        var sender = new Mock<ISender>();
+        ConfigureSuccessfulIndexing(sender, book);
+        var embeddingGenerator = new Mock<IEmbeddingGenerator>();
+        var scenario = CreateScenario(
+            temporaryDirectory.Path,
+            extractor.Object,
+            bookReadRepository.Object,
+            sender.Object,
+            chunkingOptions: new TextChunkingOptions
+            {
+                MaxChunkCharacters = 4,
+                OverlapCharacters = 0
+            },
+            embeddingGeneratorMock: embeddingGenerator);
+        embeddingGenerator
+            .Setup(generator => generator.GenerateAsync("abcd", cancellationTokenSource.Token))
+            .Returns((string _, CancellationToken token) =>
+            {
+                cancellationTokenSource.Cancel();
+                return Task.FromCanceled<IReadOnlyList<float>>(token);
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await scenario.ExecuteAsync(
+                IndexingJob.Create(null),
+                cancellationTokenSource.Token));
+
+        Assert.Equal(BookIndexingStatus.InProgress, book.IndexingStatus);
+        embeddingGenerator.Verify(
+            generator => generator.GenerateAsync("abcd", cancellationTokenSource.Token),
+            Times.Once);
+        embeddingGenerator.Verify(
+            generator => generator.GenerateAsync("efgh", cancellationTokenSource.Token),
+            Times.Never);
+        sender.Verify(
+            service => service.Send(
+                It.IsAny<MarkBookIndexingFailedCommand>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+        sender.Verify(
+            service => service.Send(
+                It.IsAny<MarkBookIndexedCommand>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
     private static LibraryIndexingScenario CreateScenario(
         string rootDirectory,
         IPdfTextExtractor extractor,
         IBookReadRepository bookReadRepository,
         ISender sender,
         string? failingEmbeddingText = null,
-        string? failingKeywordText = null)
+        string? failingKeywordText = null,
+        TextChunkingOptions? chunkingOptions = null,
+        Mock<IEmbeddingGenerator>? embeddingGeneratorMock = null,
+        Mock<IKeywordExtractor>? keywordExtractorMock = null)
     {
-        var embeddingGenerator = new Mock<IEmbeddingGenerator>();
+        var embeddingGenerator = embeddingGeneratorMock ?? new Mock<IEmbeddingGenerator>();
         embeddingGenerator
             .Setup(generator => generator.GenerateAsync(
                 It.IsAny<string>(),
@@ -735,7 +1010,7 @@ public sealed class LibraryIndexingScenarioTests
                     : Task.FromResult<IReadOnlyList<float>>(
                         text == "First page" ? [1f, 2f] : [3f, 4f]));
 
-        var keywordExtractor = new Mock<IKeywordExtractor>();
+        var keywordExtractor = keywordExtractorMock ?? new Mock<IKeywordExtractor>();
         keywordExtractor
             .Setup(extractor => extractor.ExtractAsync(
                 It.IsAny<string>(),
@@ -751,8 +1026,10 @@ public sealed class LibraryIndexingScenarioTests
             Options.Create(new BookStorageOptions { RootDirectory = rootDirectory }),
             extractor,
             bookReadRepository,
-            embeddingGenerator.Object,
-            keywordExtractor.Object,
+            new PageIndexingService(
+                Options.Create(chunkingOptions ?? new TextChunkingOptions { OverlapCharacters = 0 }),
+                embeddingGenerator.Object,
+                keywordExtractor.Object),
             sender);
     }
 

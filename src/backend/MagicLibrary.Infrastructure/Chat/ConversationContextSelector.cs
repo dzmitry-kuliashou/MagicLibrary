@@ -32,8 +32,12 @@ public sealed class ConversationContextSelector(IChatClient chatClient)
         }
 
         var latestUserMessage = messages[latestUserMessageIndex];
+        var conversationMessages = messages
+            .Where(message => message.Role != MessageRole.System)
+            .ToArray();
+
         ConversationContextSelection CreateFallbackSelection() =>
-            new([latestUserMessage], latestUserMessage.Content, []);
+            new(conversationMessages, latestUserMessage.Content, []);
 
         var prompt = JsonSerializer.Serialize(
             messages
@@ -95,7 +99,6 @@ public sealed class ConversationContextSelector(IChatClient chatClient)
         }
 
         var orderedIndices = selectedIndices.Distinct().Order().ToArray();
-        var selectedMessages = orderedIndices.Select(index => messages[index]).ToArray();
         var priorSourceReferences = orderedIndices
             .Where(index => index < latestUserMessageIndex)
             .SelectMany(index => messages[index].SourceReferences)
@@ -103,7 +106,7 @@ public sealed class ConversationContextSelector(IChatClient chatClient)
             .ToArray();
 
         return new ConversationContextSelection(
-            selectedMessages,
+            conversationMessages,
             selection.RetrievalQuery.Trim(),
             priorSourceReferences);
     }

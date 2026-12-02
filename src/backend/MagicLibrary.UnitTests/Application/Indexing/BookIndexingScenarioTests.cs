@@ -98,6 +98,63 @@ public sealed class BookIndexingScenarioTests
             Times.Never);
     }
 
+    [Fact]
+    public async Task Execute_ChunkEmbeddingCancellation_PropagatesAndDoesNotMarkBookFailed()
+    {
+        using var fixture = new ScenarioFixture();
+        using var cancellationTokenSource = new CancellationTokenSource();
+        var book = Book.Create(
+            "book.pdf",
+            "Title",
+            "Author",
+            "content-hash",
+            new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
+        fixture.ConfigureSuccessfulCommands(book);
+        var filePath = Path.Combine(fixture.Storage.Path, book.SourceFileName);
+        await File.WriteAllTextAsync(filePath, "PDF fixture");
+        fixture.ConfigureExtraction(
+            filePath,
+            new PdfTextExtractionResult(
+                [new PdfTextExtractionPage(1, "abcdefgh")],
+                "Title",
+                "Author"));
+        fixture.EmbeddingGenerator
+            .Setup(generator => generator.GenerateAsync("abcd", cancellationTokenSource.Token))
+            .Returns((string _, CancellationToken token) =>
+            {
+                cancellationTokenSource.Cancel();
+                return Task.FromCanceled<IReadOnlyList<float>>(token);
+            });
+        var scenario = fixture.CreateScenario(new TextChunkingOptions
+        {
+            MaxChunkCharacters = 4,
+            OverlapCharacters = 0
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await scenario.ExecuteAsync(
+                IndexingJob.Create(book.Id),
+                cancellationTokenSource.Token));
+
+        Assert.Equal(BookIndexingStatus.InProgress, book.IndexingStatus);
+        fixture.EmbeddingGenerator.Verify(
+            generator => generator.GenerateAsync("abcd", cancellationTokenSource.Token),
+            Times.Once);
+        fixture.EmbeddingGenerator.Verify(
+            generator => generator.GenerateAsync("efgh", cancellationTokenSource.Token),
+            Times.Never);
+        fixture.Sender.Verify(
+            sender => sender.Send(
+                It.IsAny<MarkBookIndexingFailedCommand>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+        fixture.Sender.Verify(
+            sender => sender.Send(
+                It.IsAny<MarkBookIndexedCommand>(),
+                It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -285,6 +342,85 @@ public sealed class BookIndexingScenarioTests
             progress);
         fixture.BookReadRepository.Verify(
             repository => repository.GetByIdAsync(book.Id, CancellationToken.None),
+            Times.Once);
+    }
+
+    [Fact]
+    public async Task Execute_LongPage_CreatesChunksWithPageNumbersAndSequentialIndexes()
+    {
+        using var fixture = new ScenarioFixture();
+        const string fileName = "long-page-book.pdf";
+        const string firstPageText = "first";
+        const string longPageText = "abcdefghijklmnop";
+        const string lastPageText = "next";
+        var filePath = Path.Combine(fixture.Storage.Path, fileName);
+        await File.WriteAllTextAsync(filePath, "PDF fixture");
+        fixture.ConfigureExtraction(
+            filePath,
+            new PdfTextExtractionResult(
+                [
+                    new PdfTextExtractionPage(1, firstPageText),
+                    new PdfTextExtractionPage(2, longPageText),
+                    new PdfTextExtractionPage(3, lastPageText)
+                ],
+                "Title",
+                "Author"));
+        var book = Book.Create(
+            fileName,
+            "Title",
+            "Author",
+            "content-hash",
+            new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
+        fixture.ConfigureSuccessfulCommands(book);
+        ReplaceDocumentChunksCommand? replacedChunks = null;
+        fixture.Sender
+            .Setup(sender => sender.Send(
+                It.IsAny<ReplaceDocumentChunksCommand>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((ReplaceDocumentChunksCommand command, CancellationToken _) =>
+            {
+                replacedChunks = command;
+                return Task.FromResult<ErrorOr<Success>>(Result.Success);
+            });
+        var scenario = fixture.CreateScenario(
+            new TextChunkingOptions
+            {
+                MaxChunkCharacters = 10,
+                OverlapCharacters = 2
+            });
+
+        var result = await scenario.ExecuteAsync(
+            IndexingJob.Create(book.Id),
+            CancellationToken.None);
+
+        Assert.False(result.IsError);
+        Assert.NotNull(replacedChunks);
+        Assert.Equal(book.Id, replacedChunks.BookId);
+        Assert.Equal(
+            new[] { "firstab", "stabcdefgh", "ghijklmnop", "opne", "opnext" },
+            replacedChunks.Chunks.Select(chunk => chunk.Content));
+        Assert.Equal(
+            new[] { 1, 2, 2, 2, 3 },
+            replacedChunks.Chunks.Select(chunk => chunk.PageNumber));
+        Assert.Equal(
+            new[] { 0, 1, 2, 3, 4 },
+            replacedChunks.Chunks.Select(chunk => chunk.ChunkIndex));
+        Assert.All(
+            replacedChunks.Chunks,
+            chunk => Assert.Equal(new[] { 1f, 2f }, chunk.Embedding));
+        Assert.Equal(
+            new[] { "firstab", "stabcdefgh", "ghijklmnop", "opne", "opnext" },
+            fixture.EmbeddingGenerator.Invocations
+                .Select(invocation => invocation.Arguments[0])
+                .OfType<string>());
+        fixture.KeywordExtractor.Verify(
+            extractor => extractor.ExtractAsync(firstPageText, CancellationToken.None),
+            Times.Once);
+        fixture.KeywordExtractor.Verify(
+            extractor => extractor.ExtractAsync(longPageText, CancellationToken.None),
+            Times.Once);
+        fixture.KeywordExtractor.Verify(
+            extractor => extractor.ExtractAsync(lastPageText, CancellationToken.None),
             Times.Once);
     }
 
@@ -491,9 +627,9 @@ public sealed class BookIndexingScenarioTests
                 It.Is<AddIndexingJobFileErrorCommand>(command =>
                     command.IndexingJobId == indexingJob.Id
                     && command.FileName == fileName
-                    && command.Message.Contains("Page 1: embedding failed")
+                    && command.Message.Contains("Page 1, chunk 1: embedding failed")
                     && (expectedStatus != BookIndexingStatus.Failed
-                        || command.Message.Contains("Page 2: embedding failed"))),
+                        || command.Message.Contains("Page 2, chunk 1: embedding failed"))),
                 CancellationToken.None),
             Times.Once);
 
@@ -515,6 +651,77 @@ public sealed class BookIndexingScenarioTests
                     It.IsAny<CancellationToken>()),
                 Times.Never);
         }
+    }
+
+    [Fact]
+    public async Task Execute_ChunkEmbeddingFails_RetainsSuccessfulChunksAndReportsEachFailure()
+    {
+        using var fixture = new ScenarioFixture();
+        const string fileName = "partially-failed-chunks.pdf";
+        const string firstPageText = "abcdefghij";
+        var filePath = Path.Combine(fixture.Storage.Path, fileName);
+        await File.WriteAllTextAsync(filePath, "PDF fixture");
+        fixture.ConfigureExtraction(
+            filePath,
+            new PdfTextExtractionResult(
+                new[]
+                {
+                    new PdfTextExtractionPage(1, firstPageText)
+                }.Concat(Enumerable.Range(2, 9)
+                    .Select(pageNumber => new PdfTextExtractionPage(pageNumber, $"p{pageNumber}")))
+                    .ToArray(),
+                "Title",
+                "Author"));
+        var book = Book.Create(
+            fileName,
+            "Title",
+            "Author",
+            "content-hash",
+            new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
+        fixture.ConfigureSuccessfulCommands(book);
+        fixture.EmbeddingGenerator
+            .Setup(generator => generator.GenerateAsync("abcd", CancellationToken.None))
+            .Returns(Task.FromException<IReadOnlyList<float>>(
+                new InvalidOperationException("first chunk failed")));
+        fixture.EmbeddingGenerator
+            .Setup(generator => generator.GenerateAsync("ij", CancellationToken.None))
+            .Returns(Task.FromException<IReadOnlyList<float>>(
+                new InvalidOperationException("last chunk failed")));
+        ReplaceDocumentChunksCommand? replacedChunks = null;
+        fixture.Sender
+            .Setup(sender => sender.Send(
+                It.IsAny<ReplaceDocumentChunksCommand>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((ReplaceDocumentChunksCommand command, CancellationToken _) =>
+            {
+                replacedChunks = command;
+                return Task.FromResult<ErrorOr<Success>>(Result.Success);
+            });
+        var scenario = fixture.CreateScenario(
+            new TextChunkingOptions
+            {
+                MaxChunkCharacters = 4,
+                OverlapCharacters = 0
+            });
+        var indexingJob = IndexingJob.Create(book.Id);
+
+        var result = await scenario.ExecuteAsync(indexingJob, CancellationToken.None);
+
+        Assert.False(result.IsError);
+        Assert.Equal(BookIndexingStatus.Indexed, book.IndexingStatus);
+        Assert.NotNull(replacedChunks);
+        Assert.Equal(
+            new[] { "efgh", "p2", "p3", "p4", "p5", "p6", "p7", "p8", "p9", "p10" },
+            replacedChunks.Chunks.Select(chunk => chunk.Content));
+        Assert.Equal(
+            Enumerable.Range(0, 10),
+            replacedChunks.Chunks.Select(chunk => chunk.ChunkIndex));
+        var fileError = Assert.Single(fixture.Sender.Invocations
+            .Select(invocation => invocation.Arguments[0])
+            .OfType<AddIndexingJobFileErrorCommand>());
+        Assert.Contains("Page 1, chunk 1: first chunk failed", fileError.Message);
+        Assert.Contains("Page 1, chunk 3: last chunk failed", fileError.Message);
+        Assert.DoesNotContain("Page 2,", fileError.Message);
     }
 
     [Fact]
@@ -616,13 +823,15 @@ public sealed class BookIndexingScenarioTests
 
         public Mock<ISender> Sender { get; } = new();
 
-        public BookIndexingScenario CreateScenario() =>
+        public BookIndexingScenario CreateScenario(TextChunkingOptions? options = null) =>
             new(
                 Options.Create(new BookStorageOptions { RootDirectory = Storage.Path }),
                 PdfTextExtractor.Object,
                 BookReadRepository.Object,
-                EmbeddingGenerator.Object,
-                KeywordExtractor.Object,
+                new PageIndexingService(
+                    Options.Create(options ?? new TextChunkingOptions { OverlapCharacters = 0 }),
+                    EmbeddingGenerator.Object,
+                    KeywordExtractor.Object),
                 Sender.Object);
 
         public void ConfigureExtraction(string filePath, PdfTextExtractionResult extraction)

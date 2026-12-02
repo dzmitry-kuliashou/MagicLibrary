@@ -436,7 +436,7 @@ public sealed class LibraryConversationOrchestratorTests
         var createdAt = new DateTimeOffset(2026, 6, 7, 8, 9, 10, TimeSpan.Zero);
         var conversation = Conversation.Create(question, createdAt, "System instructions");
         var fixture = CreateFixture();
-        fixture.ChatAgent.StreamFactory = (_, token) => GetCancellableDeltas(partialAnswer, token);
+        fixture.ChatAgent.StreamFactory = (_, token) => GetCancellableDeltas($"</think>{partialAnswer}", token);
         fixture.Sender
             .Setup(service => service.Send(
                 It.IsAny<CreateConversationCommand>(),

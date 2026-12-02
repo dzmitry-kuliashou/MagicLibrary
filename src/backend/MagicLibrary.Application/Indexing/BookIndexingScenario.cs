@@ -1,9 +1,7 @@
 using ErrorOr;
 using MagicLibrary.Application.Commands;
 using MagicLibrary.Application.ConfigurationOptions;
-using MagicLibrary.Application.EmbeddingGeneration;
 using MagicLibrary.Application.Errors;
-using MagicLibrary.Application.KeywordExtraction;
 using MagicLibrary.Application.PdfProcessing;
 using MagicLibrary.Core.Aggregates;
 using MagicLibrary.Core.Repositories.Documents;
@@ -16,8 +14,7 @@ public sealed class BookIndexingScenario(
     IOptions<BookStorageOptions> storageOptions,
     IPdfTextExtractor pdfTextExtractor,
     IBookReadRepository bookReadRepository,
-    IEmbeddingGenerator embeddingGenerator,
-    IKeywordExtractor keywordExtractor,
+    PageIndexingService pageIndexingService,
     ISender sender) : IIndexingScenario
 {
     public bool CanProcess(IndexingJob indexingJob) => indexingJob.BookId is not null;
@@ -90,32 +87,40 @@ public sealed class BookIndexingScenario(
                 .ToArray();
             var chunks = new List<ReplaceDocumentChunkInput>(usablePages.Length);
             var keywords = new List<string>();
+            var failedPageCount = 0;
             for (var index = 0; index < usablePages.Length; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
                 var page = usablePages[index];
-                try
+                var previousPageText = index > 0
+                    ? usablePages[index - 1].Text
+                    : null;
+                var nextPageText = index + 1 < usablePages.Length
+                    ? usablePages[index + 1].Text
+                    : null;
+                var pageResult = await pageIndexingService.IndexPageAsync(
+                    page,
+                    previousPageText,
+                    nextPageText,
+                    cancellationToken);
+                keywords.AddRange(pageResult.Keywords);
+                pageErrors.AddRange(pageResult.Errors);
+                foreach (var chunk in pageResult.Chunks)
                 {
-                    var embeddingTask = embeddingGenerator.GenerateAsync(page.Text, cancellationToken);
-                    var keywordsTask = ExtractKeywordsAsync(page.Text, cancellationToken);
-                    await Task.WhenAll(embeddingTask, keywordsTask);
-                    var embedding = await embeddingTask;
-                    keywords.AddRange(await keywordsTask);
                     chunks.Add(new ReplaceDocumentChunkInput(
                         chunks.Count,
                         page.PageNumber,
-                        page.Text,
-                        embedding));
-                }
-                catch (Exception exception) when (
-                    exception is not OperationCanceledException ||
-                    !cancellationToken.IsCancellationRequested)
-                {
-                    pageErrors.Add($"Page {page.PageNumber}: {exception.Message}");
+                        chunk.Text,
+                        chunk.Embedding));
                 }
 
-                tooManyPageErrors = pageErrors.Count * 10L > usablePages.Length;
+                if (pageResult.Errors.Count > 0)
+                {
+                    failedPageCount++;
+                }
+
+                tooManyPageErrors = failedPageCount * 10L > usablePages.Length;
                 await sender.Send(
                     new UpdateIndexingJobProgressCommand(
                         indexingJob.Id,
@@ -221,21 +226,6 @@ public sealed class BookIndexingScenario(
         }
 
         return Result.Success;
-    }
-
-    private async Task<IReadOnlyList<string>> ExtractKeywordsAsync(
-        string pageText,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await keywordExtractor.ExtractAsync(pageText, cancellationToken);
-        }
-        catch (Exception)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return [];
-        }
     }
 
     private static string AppendErrorMessage(string? currentMessage, string additionalMessage) =>

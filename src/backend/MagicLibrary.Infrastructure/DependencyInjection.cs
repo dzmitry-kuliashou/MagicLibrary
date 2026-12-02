@@ -58,6 +58,16 @@ public static class DependencyInjection
                 "VectorSearch:TopK must be greater than zero.")
             .ValidateOnStart();
 
+        services.AddOptions<TextChunkingOptions>()
+            .Bind(configuration.GetSection(TextChunkingOptions.SectionName))
+            .Validate(options => options.MaxChunkCharacters > 0,
+                "TextChunking:MaxChunkCharacters must be greater than zero.")
+            .Validate(options =>
+                    options.OverlapCharacters >= 0 &&
+                    options.OverlapCharacters < options.MaxChunkCharacters,
+                "TextChunking:OverlapCharacters must be greater than or equal to zero and less than MaxChunkCharacters.")
+            .ValidateOnStart();
+
         services.AddOptions<EmbeddingOptions>()
             .Bind(configuration.GetSection(EmbeddingOptions.SectionName))
             .Validate(options => !string.IsNullOrWhiteSpace(options.Provider),

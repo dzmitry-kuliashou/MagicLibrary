@@ -1,5 +1,4 @@
 using FluentValidation;
-using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.Commands;
 using MagicLibrary.Application.Conversations;
 using MagicLibrary.Application.Indexing;
@@ -21,6 +20,7 @@ public static class DependencyInjection
         services.AddSingleton<IIndexingJobBackgroundProcessor, IndexingJobBackgroundProcessor>();
         services.AddScoped<IndexingWorker>();
         services.AddScoped<IndexingScenarioFactory>();
+        services.AddScoped<PageIndexingService>();
         services.AddScoped<IIndexingScenario, LibraryIndexingScenario>();
         services.AddScoped<IIndexingScenario, BookIndexingScenario>();
 
