@@ -12,5 +12,4 @@ public interface IConversationContextSelector
 public sealed record ConversationContextSelection(
     IReadOnlyList<Message> Messages,
     string RetrievalQuery,
-    IReadOnlyList<SourceReference> PriorSourceReferences,
-    bool RequiresBookRetrieval = true);
+    IReadOnlyList<SourceReference> PriorSourceReferences);

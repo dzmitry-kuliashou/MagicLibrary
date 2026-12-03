@@ -8,7 +8,8 @@ namespace MagicLibrary.Infrastructure.Chat;
 public sealed class LibraryChatAgent(
     IChatClient chatClient,
     ILibraryChatSearch libraryChatSearch,
-    IConversationContextSelector contextSelector) : ILibraryChatAgent
+    IConversationContextSelector contextSelector,
+    IUserMessageRelevanceEvaluator relevanceEvaluator) : ILibraryChatAgent
 {
     public async IAsyncEnumerable<LibraryChatAgentUpdate> StreamAsync(
         IReadOnlyList<Message> messages,
@@ -17,10 +18,22 @@ public sealed class LibraryChatAgent(
     {
         ArgumentNullException.ThrowIfNull(messages);
 
-        var context = await contextSelector.SelectAsync(messages, cancellationToken);
-        IReadOnlyList<RetrievedLibraryChunk> chunks = [];
-        if (context.RequiresBookRetrieval)
+        var latestUserMessage = messages.LastOrDefault(message => message.Role == MessageRole.User);
+        if (latestUserMessage is null)
         {
+            throw new ArgumentException("At least one user message is required.", nameof(messages));
+        }
+
+        var isRelevant = await relevanceEvaluator.IsRelevantAsync(
+            latestUserMessage,
+            cancellationToken);
+        IReadOnlyList<Message> answerMessages = messages;
+        IReadOnlyList<RetrievedLibraryChunk> chunks = [];
+        if (isRelevant)
+        {
+            var context = await contextSelector.SelectAsync(messages, cancellationToken);
+            answerMessages = context.Messages;
+
             IReadOnlyCollection<Guid>? bookIds;
             if (requestedBookId is { } explicitBookId)
             {
@@ -28,7 +41,6 @@ public sealed class LibraryChatAgent(
             }
             else
             {
-                var latestUserMessage = context.Messages.Last(message => message.Role == MessageRole.User);
                 var bookMatches = await libraryChatSearch.SearchBooksAsync(
                     latestUserMessage.Content,
                     cancellationToken);
@@ -53,7 +65,7 @@ public sealed class LibraryChatAgent(
             .ToArray();
 
         await foreach (var update in chatClient.GetStreamingResponseAsync(
-                           BuildAnswerGenerationMessages(context.Messages, chunks),
+                           BuildAnswerGenerationMessages(answerMessages, chunks),
                            null,
                            cancellationToken))
         {

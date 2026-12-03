@@ -84,8 +84,6 @@ public static class DependencyInjection
 
         services.AddOptions<LibraryChatOptions>()
             .Bind(configuration.GetSection(LibraryChatOptions.SectionName))
-            .Validate(options => IsValidStageOptions(options.ContextSelection),
-                "LibraryChat:ContextSelection requires positive MaxOutputTokens and a valid ReasoningEffort.")
             .Validate(options => IsValidStageOptions(options.SearchTermExtraction),
                 "LibraryChat:SearchTermExtraction requires positive MaxOutputTokens and a valid ReasoningEffort.")
             .Validate(options => IsValidStageOptions(options.AnswerGeneration),
@@ -122,6 +120,21 @@ public static class DependencyInjection
             throw new InvalidOperationException("Chat:Model must be configured.");
         }
 
+        var systemOneBaseUrl = configuration["SystemOne:BaseUrl"];
+        if (!Uri.TryCreate(systemOneBaseUrl, UriKind.Absolute, out var systemOneBaseAddress) ||
+            (systemOneBaseAddress.Scheme != Uri.UriSchemeHttp &&
+             systemOneBaseAddress.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new InvalidOperationException(
+                "SystemOne:BaseUrl must be an absolute HTTP or HTTPS URL.");
+        }
+
+        var systemOneModel = configuration["SystemOne:Model"];
+        if (string.IsNullOrWhiteSpace(systemOneModel))
+        {
+            throw new InvalidOperationException("SystemOne:Model must be configured.");
+        }
+
         var chatTimeoutSeconds = configuration.GetValue<int?>("Chat:TimeoutSeconds") ?? 90;
         if (chatTimeoutSeconds <= 0)
         {
@@ -135,23 +148,23 @@ public static class DependencyInjection
         });
         services.AddHttpClient("OllamaSystemOne", (_, httpClient) =>
         {
-            httpClient.BaseAddress = chatBaseAddress;
+            httpClient.BaseAddress = systemOneBaseAddress;
             httpClient.Timeout = TimeSpan.FromSeconds(chatTimeoutSeconds);
         });
         services.AddTransient<IChatClient>(serviceProvider =>
             CreateChatClient(serviceProvider, chatModel));
         services.AddTransient<IConversationContextSelector>(serviceProvider =>
-        {
-            var options = serviceProvider.GetRequiredService<IOptions<LibraryChatOptions>>().Value;
-            var contextSelectionModel = string.IsNullOrWhiteSpace(options.ContextSelection.Model)
-                ? chatModel
-                : options.ContextSelection.Model;
-            return new ConversationContextSelector(
+            new ConversationContextSelector(
                 serviceProvider
                     .GetRequiredService<IHttpClientFactory>()
                     .CreateClient("OllamaSystemOne"),
-                contextSelectionModel);
-        });
+                systemOneModel));
+        services.AddTransient<IUserMessageRelevanceEvaluator>(serviceProvider =>
+            new UserMessageRelevanceEvaluator(
+                serviceProvider
+                    .GetRequiredService<IHttpClientFactory>()
+                    .CreateClient("OllamaSystemOne"),
+                systemOneModel));
         services.AddTransient<IBookSearchTermExtractor>(serviceProvider =>
         {
             var options = serviceProvider.GetRequiredService<IOptions<LibraryChatOptions>>().Value;

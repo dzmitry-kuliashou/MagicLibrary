@@ -1,21 +1,13 @@
-using System.Net.Http.Json;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using MagicLibrary.Application.Chat;
 using MagicLibrary.Core.ValueObjects;
 
 namespace MagicLibrary.Infrastructure.Chat;
 
 public sealed class ConversationContextSelector(HttpClient httpClient, string model)
-    : IConversationContextSelector
+    : SystemOneClassifierBase(httpClient, model), IConversationContextSelector
 {
-    private const double MaximumRetrievalNeededProbabilityToSkip = 0.2;
     private const double RelevantMessageProbabilityThreshold = 0.5;
-    private const string RetrievalQuestionKey = "requiresBookRetrieval";
     private const string MessageQuestionPrefix = "message_";
-
-    private static readonly JsonSerializerOptions SerializerOptions =
-        new(JsonSerializerDefaults.Web);
 
     public async Task<ConversationContextSelection> SelectAsync(
         IReadOnlyList<Message> messages,
@@ -36,19 +28,13 @@ public sealed class ConversationContextSelector(HttpClient httpClient, string mo
             .ToArray();
 
         ConversationContextSelection CreateFallbackSelection() =>
-            new(conversationMessages, latestUserMessage.Content, [], true);
+            new(conversationMessages, latestUserMessage.Content, []);
 
         var selectableMessages = messages
             .Select((message, index) => new { Message = message, Index = index })
             .Where(item => item.Message.Role != MessageRole.System)
             .ToArray();
-        var questions = new Dictionary<string, SystemOneQuestion>(StringComparer.Ordinal)
-        {
-            [RetrievalQuestionKey] = new(
-                "noul",
-                "Does the latest user request need or possibly benefit from evidence from books in the library? " +
-                "Answer yes for book-related requests and whenever uncertain. Answer no only when the request is clearly unrelated to books.")
-        };
+        var questions = new Dictionary<string, SystemOneQuestion>(StringComparer.Ordinal);
         foreach (var item in selectableMessages)
         {
             questions.Add(
@@ -59,8 +45,7 @@ public sealed class ConversationContextSelector(HttpClient httpClient, string mo
                     "Answer yes when it provides necessary context or identifies relevant books, and no when it is unrelated."));
         }
 
-        var request = new SystemOneRequest(
-            model,
+        var selection = await SendAsync(
             new
             {
                 latestUserMessageIndex,
@@ -72,28 +57,9 @@ public sealed class ConversationContextSelector(HttpClient httpClient, string mo
                     item.Message.SourceReferences
                 }).ToArray()
             },
-            questions);
-
-        using var response = await httpClient.PostAsJsonAsync(
-            "v1/systemone",
-            request,
-            SerializerOptions,
+            questions,
             cancellationToken);
-        response.EnsureSuccessStatusCode();
-
-        SystemOneResponse? selection;
-        try
-        {
-            selection = await response.Content.ReadFromJsonAsync<SystemOneResponse>(
-                SerializerOptions,
-                cancellationToken);
-        }
-        catch (JsonException)
-        {
-            return CreateFallbackSelection();
-        }
-
-        if (!TryGetProbability(selection, RetrievalQuestionKey, out var retrievalNeededProbability))
+        if (selection is null)
         {
             return CreateFallbackSelection();
         }
@@ -134,54 +100,9 @@ public sealed class ConversationContextSelector(HttpClient httpClient, string mo
         return new ConversationContextSelection(
             conversationMessages,
             retrievalQuery,
-            priorSourceReferences,
-            retrievalNeededProbability > MaximumRetrievalNeededProbabilityToSkip);
+            priorSourceReferences);
     }
 
     private static string GetMessageQuestionKey(int index) =>
         $"{MessageQuestionPrefix}{index}";
-
-    private static bool TryGetProbability(
-        SystemOneResponse? response,
-        string questionKey,
-        out double probability)
-    {
-        if (response?.Answers is { } answers &&
-            answers.TryGetValue(questionKey, out var answer) &&
-            string.Equals(answer.Type, "noul", StringComparison.Ordinal) &&
-            answer.Noul is { } value &&
-            double.IsFinite(value) &&
-            value is >= 0 and <= 1)
-        {
-            probability = value;
-            return true;
-        }
-
-        probability = default;
-        return false;
-    }
-
-    private sealed record SystemOneRequest(
-        [property: JsonPropertyName("model")]
-        string Model,
-        [property: JsonPropertyName("state")]
-        object State,
-        [property: JsonPropertyName("questions")]
-        IReadOnlyDictionary<string, SystemOneQuestion> Questions);
-
-    private sealed record SystemOneQuestion(
-        [property: JsonPropertyName("type")]
-        string Type,
-        [property: JsonPropertyName("instructions")]
-        string Instructions);
-
-    private sealed record SystemOneResponse(
-        [property: JsonPropertyName("answers")]
-        Dictionary<string, SystemOneAnswer>? Answers);
-
-    private sealed record SystemOneAnswer(
-        [property: JsonPropertyName("type")]
-        string? Type,
-        [property: JsonPropertyName("noul")]
-        double? Noul);
 }

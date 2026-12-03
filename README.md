@@ -21,7 +21,7 @@ From the repository root, start the API and pgvector database with:
 docker compose --profile magic_library_api up --build -d
 ```
 
-Compose waits for PostgreSQL's health check before starting the API. The API listens on `http://localhost:5100`. The Compose stack includes one Ollama service shared by chat and embeddings. The API reaches it at `http://ollama:11434`; local tools and direct API runs can reach it at `http://localhost:11435`.
+Compose waits for PostgreSQL's health check before starting the API. The API listens on `http://localhost:5100`. The Compose stack includes one Ollama service shared by chat, System One classification, and embeddings. The API reaches it at `http://ollama:11434`; local tools and direct API runs can reach it at `http://localhost:11435`.
 
 Pull the models explicitly after the services start:
 
@@ -56,7 +56,7 @@ Keyword extraction requests structured JSON, disables model thinking, limits eac
 
 ## Run the API directly
 
-`src/backend/MagicLibrary.Api/appsettings.json` contains non-production localhost defaults for PostgreSQL, chat, and embedding settings. The chat defaults are `http://localhost:11435`, `qwen3:4b`, and a 90-second HTTP timeout (`Chat:TimeoutSeconds`); the embedding defaults are `http://localhost:11435`, `nomic-embed-text:latest`, and 768 dimensions. Override them with .NET environment variables as needed. For example, in PowerShell:
+`src/backend/MagicLibrary.Api/appsettings.json` contains non-production localhost defaults for PostgreSQL, chat, System One, and embedding settings. The chat defaults are `http://localhost:11435`, `qwen3:4b`, and a 90-second HTTP timeout (`Chat:TimeoutSeconds`); System One defaults to `http://localhost:11435`; the embedding defaults are `http://localhost:11435`, `nomic-embed-text:latest`, and 768 dimensions. Override them with .NET environment variables as needed. For example, in PowerShell:
 
 Direct API runs and the local launch profile use `http://localhost:5100` by default. Stop the Compose API service before starting the API from the IDE on the same port.
 
@@ -68,6 +68,7 @@ $env:Embedding__Provider = "Ollama"
 $env:Chat__BaseUrl = "http://localhost:11435"
 $env:Chat__Model = "qwen3:4b"
 $env:Chat__TimeoutSeconds = "90"
+$env:SystemOne__BaseUrl = "http://localhost:11435"
 $env:Embedding__BaseUrl = "http://localhost:11435"
 $env:Embedding__Model = "nomic-embed-text:latest"
 $env:Embedding__Dimensions = "768"

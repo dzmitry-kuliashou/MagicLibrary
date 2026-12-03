@@ -39,7 +39,6 @@ public sealed class ConversationContextSelectorTests
         Assert.Equal(messages, result.Messages);
         Assert.Equal(retrievalQuery, result.RetrievalQuery);
         Assert.Empty(result.PriorSourceReferences);
-        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Fact]
@@ -72,7 +71,6 @@ public sealed class ConversationContextSelectorTests
         Assert.Equal([priorUserMessage, priorAssistantMessage, latestUserMessage], result.Messages);
         Assert.Equal(retrievalQuery, result.RetrievalQuery);
         Assert.Equal([sourceReference], result.PriorSourceReferences);
-        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Fact]
@@ -131,7 +129,6 @@ public sealed class ConversationContextSelectorTests
         Assert.Equal(messages, result.Messages);
         Assert.Equal(retrievalQuery, result.RetrievalQuery);
         Assert.Equal([earthseaReference], result.PriorSourceReferences);
-        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Fact]
@@ -170,18 +167,17 @@ public sealed class ConversationContextSelectorTests
         Assert.Equal(
             string.Join(Environment.NewLine, earlierUserMessage.Content, latestUserMessage.Content),
             result.RetrievalQuery);
-        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Fact]
-    public async Task SelectAsync_MissingRetrievalDecision_FallsBackToLatestUserMessage()
+    public async Task SelectAsync_MissingHistoryRelevanceAnswer_FallsBackToLatestUserMessage()
     {
         var systemMessage = Message.Create(MessageRole.System, "System instruction.", []);
         var earlierUserMessage = Message.Create(MessageRole.User, "Earlier question.", []);
         var latestUserMessage = Message.Create(MessageRole.User, "Current question.", []);
         Message[] messages = [systemMessage, earlierUserMessage, latestUserMessage];
         const string responseBody =
-            """{"answers":{"message_1":{"type":"noul","noul":0.99},"message_2":{"type":"noul","noul":0.99}}}""";
+            """{"answers":{"message_1":{"type":"noul","noul":0.99}}}""";
         using var httpClient = CreateHttpClient(responseBody);
         var selector = new ConversationContextSelector(httpClient, "tev1:4b");
 
@@ -190,7 +186,6 @@ public sealed class ConversationContextSelectorTests
         Assert.Equal([earlierUserMessage, latestUserMessage], result.Messages);
         Assert.Equal(latestUserMessage.Content, result.RetrievalQuery);
         Assert.Empty(result.PriorSourceReferences);
-        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Fact]
@@ -207,24 +202,33 @@ public sealed class ConversationContextSelectorTests
         Assert.Equal(latestUserMessage, Assert.Single(result.Messages));
         Assert.Equal(latestUserMessage.Content, result.RetrievalQuery);
         Assert.Empty(result.PriorSourceReferences);
-        Assert.True(result.RequiresBookRetrieval);
     }
 
     [Theory]
-    [InlineData(0.2, false)]
-    [InlineData(0.2001, true)]
-    public async Task SelectAsync_UsesConservativeRetrievalThreshold(
-        double retrievalNeededProbability,
-        bool expectedRequiresRetrieval)
+    [InlineData(0.4999, false)]
+    [InlineData(0.5, true)]
+    [InlineData(0.5001, true)]
+    public async Task SelectAsync_UsesHistoryRelevanceThreshold(
+        double historyRelevanceProbability,
+        bool expectedIncludeHistory)
     {
-        var latestUserMessage = Message.Create(MessageRole.User, "A request.", []);
-        var responseBody = CreateSystemOneResponse(retrievalNeededProbability, (0, 0.99));
+        var earlierUserMessage = Message.Create(MessageRole.User, "Earlier question.", []);
+        var latestUserMessage = Message.Create(MessageRole.User, "Current question.", []);
+        var responseBody = CreateSystemOneResponse(
+            0.99,
+            (0, historyRelevanceProbability),
+            (1, 0.1));
         using var httpClient = CreateHttpClient(responseBody);
         var selector = new ConversationContextSelector(httpClient, "tev1:4b");
 
-        var result = await selector.SelectAsync([latestUserMessage], CancellationToken.None);
+        var result = await selector.SelectAsync(
+            [earlierUserMessage, latestUserMessage],
+            CancellationToken.None);
 
-        Assert.Equal(expectedRequiresRetrieval, result.RequiresBookRetrieval);
+        var expectedQuery = expectedIncludeHistory
+            ? string.Join(Environment.NewLine, earlierUserMessage.Content, latestUserMessage.Content)
+            : latestUserMessage.Content;
+        Assert.Equal(expectedQuery, result.RetrievalQuery);
     }
 
     [Fact]
@@ -251,8 +255,9 @@ public sealed class ConversationContextSelectorTests
         using var requestDocument = JsonDocument.Parse(requestBody);
         var questions = requestDocument.RootElement.GetProperty("questions");
         Assert.Equal("tev1:4b", requestDocument.RootElement.GetProperty("model").GetString());
-        Assert.Equal("noul", questions.GetProperty("requiresBookRetrieval").GetProperty("type").GetString());
-        Assert.Equal("noul", questions.GetProperty("message_0").GetProperty("type").GetString());
+        var historyQuestion = Assert.Single(questions.EnumerateObject());
+        Assert.Equal("message_0", historyQuestion.Name);
+        Assert.Equal("noul", historyQuestion.Value.GetProperty("type").GetString());
     }
 
     private static string CreateSystemOneResponse(

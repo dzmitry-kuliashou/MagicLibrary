@@ -15,6 +15,7 @@ services:
       Embedding__Provider: "${EMBEDDING_PROVIDER:-Ollama}"
       Chat__BaseUrl: http://ollama:11434
       Chat__Model: "${CHAT_MODEL:-qwen3:4b}"
+      SystemOne__BaseUrl: http://ollama:11434
       Embedding__BaseUrl: http://ollama:11434
       Embedding__Model: "${EMBEDDING_MODEL:-nomic-embed-text:latest}"
       Embedding__Dimensions: "${EMBEDDING_DIMENSIONS:-768}"
