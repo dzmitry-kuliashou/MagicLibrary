@@ -20,6 +20,7 @@ interface BooksTableProps {
   isEmpty: boolean;
   error: string | null;
   onPageChange: (page: number) => void;
+  isNavigationDisabled: boolean;
   isIndexingDisabled: boolean;
   isIndexingPending: boolean;
   onStartIndexing: () => void;
@@ -36,6 +37,7 @@ export function BooksTable({
   isEmpty,
   error,
   onPageChange,
+  isNavigationDisabled,
   isIndexingDisabled,
   isIndexingPending,
   onStartIndexing,
@@ -115,16 +117,24 @@ export function BooksTable({
                   return (
                     <Table.Tr
                       key={book.id}
-                      onClick={() => navigate(bookPath)}
+                      onClick={
+                        isNavigationDisabled
+                          ? undefined
+                          : () => navigate(bookPath)
+                      }
                     >
                       <Table.Td>
-                        <Anchor
-                          component={Link}
-                          to={bookPath}
-                          onClick={(event) => event.stopPropagation()}
-                        >
-                          {book.fileName}
-                        </Anchor>
+                        {isNavigationDisabled ? (
+                          book.fileName
+                        ) : (
+                          <Anchor
+                            component={Link}
+                            to={bookPath}
+                            onClick={(event) => event.stopPropagation()}
+                          >
+                            {book.fileName}
+                          </Anchor>
+                        )}
                       </Table.Td>
                       <Table.Td>{book.title}</Table.Td>
                       <Table.Td>{book.author}</Table.Td>

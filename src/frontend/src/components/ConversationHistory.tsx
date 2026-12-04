@@ -6,6 +6,7 @@ interface ConversationHistoryProps {
   conversations: ConversationSummary[];
   selectedConversationId: string | null;
   isLoading: boolean;
+  isDisabled: boolean;
   error: string | null;
   onSelect: (conversationId: string) => void;
   onRetry: () => void;
@@ -16,6 +17,7 @@ export function ConversationHistory({
   conversations,
   selectedConversationId,
   isLoading,
+  isDisabled,
   error,
   onSelect,
   onRetry,
@@ -67,7 +69,12 @@ export function ConversationHistory({
                   fullWidth
                   justify="space-between"
                   aria-pressed={isSelected}
-                  onClick={() => onSelect(conversation.id)}
+                  disabled={isDisabled}
+                  onClick={() => {
+                    if (!isDisabled) {
+                      onSelect(conversation.id);
+                    }
+                  }}
                 >
                   <span>{conversation.name}</span>
                   <Text component="time" size="xs" c="dimmed" dateTime={conversation.updatedAt}>

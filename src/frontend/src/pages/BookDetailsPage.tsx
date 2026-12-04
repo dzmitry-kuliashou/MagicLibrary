@@ -56,6 +56,7 @@ function BookDetailsContent({
   const history = useBookConversationHistory(bookId);
   const chat = useLibraryChat(bookId);
   const indexing = useIndexingJob(bookId);
+  const isChatBusy = chat.isProcessing || chat.isLoadingConversation;
   const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const onUnsavedChangesChange = useCallback((hasChanges: boolean) => {
     setHasUnsavedChanges(hasChanges);
@@ -183,6 +184,7 @@ function BookDetailsContent({
             conversations={history.conversations}
             selectedConversationId={chat.conversationId}
             isLoading={history.isLoading}
+            isDisabled={isChatBusy}
             error={history.error}
             onSelect={(conversationId) => {
               void chat.loadConversation(conversationId);

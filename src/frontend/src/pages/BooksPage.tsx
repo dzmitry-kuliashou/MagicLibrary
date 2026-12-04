@@ -13,6 +13,7 @@ export function BooksPage() {
   const chat = useLibraryChat();
   const history = useLibraryConversationHistory();
   const indexing = useIndexingJob(null);
+  const isChatBusy = chat.isProcessing || chat.isLoadingConversation;
 
   return (
     <main className="app-shell">
@@ -43,6 +44,7 @@ export function BooksPage() {
               isEmpty={books.isEmpty}
               error={books.error}
               onPageChange={books.setPage}
+              isNavigationDisabled={isChatBusy}
               isIndexingDisabled={indexing.isStartDisabled}
               isIndexingPending={indexing.isStartPending}
               onStartIndexing={indexing.start}
@@ -59,6 +61,7 @@ export function BooksPage() {
             conversations={history.conversations}
             selectedConversationId={chat.conversationId}
             isLoading={history.isLoading}
+            isDisabled={isChatBusy}
             error={history.error}
             onSelect={(conversationId) => {
               void chat.loadConversation(conversationId);
