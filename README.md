@@ -1,6 +1,11 @@
 # MagicLibrary
 
-MagicLibrary is a local, single-user PDF library with a web interface for browsing books, indexing them, and asking questions grounded in their contents. PDF files are read from a configured local directory; the application extracts page text, creates searchable chunks and embeddings, and uses local AI models to answer library-wide or book-specific questions.
+MagicLibrary is a local, single-user PDF library with a web interface for browsing books, indexing them, and asking questions grounded in their contents. PDF files are read from a configured local directory; the application extracts page text and creates searchable chunks. Local AI models are used to:
+
+- Extract keywords from indexed books and search terms from chat questions.
+- Decide when library evidence is needed and which conversation context is relevant.
+- Generate embeddings to retrieve relevant passages from the library.
+- Generate and stream grounded answers with application-managed source references.
 
 ## What the application does
 
