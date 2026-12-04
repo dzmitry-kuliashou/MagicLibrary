@@ -13,6 +13,7 @@ The frontend currently provides:
 - A paginated book table with indexing status and an action to index new books.
 - A book details page for editing title and author, viewing book conversations, chatting about that book, and reindexing it.
 - Library-wide chat and conversation history, with streamed thinking and Markdown-formatted answers.
+- Selecting a historical conversation loads it into the matching library or book chat, where the conversation can be continued.
 - Loading, progress, empty, and error states for the main workflows.
 
 The frontend does not currently have a separate semantic-search screen, PDF upload/deletion, or a source-reference display in chat. Books are supplied through the mounted library directory.
