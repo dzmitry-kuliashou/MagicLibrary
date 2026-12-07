@@ -14,13 +14,13 @@ public sealed class UserMessageRelevanceEvaluator(
     private const double MaximumRetrievalNeededProbabilityToSkip = 0.2;
     private const string RetrievalQuestionKey = "requiresBookRetrieval";
 
-    public async Task<bool> IsRelevantAsync(
+    public async Task<UserMessageEvaluation> EvaluateAsync(
         Message latestUserMessage,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(latestUserMessage);
 
-        var relevance = await AiStageTelemetry.TrackAsync(
+        var evaluation = await AiStageTelemetry.TrackAsync(
             logger,
             MagicLibraryTelemetry.ChatOperation,
             MagicLibraryTelemetry.SystemOneClassifierComponent,
@@ -40,9 +40,12 @@ public sealed class UserMessageRelevanceEvaluator(
         AiStageTelemetry.RecordTokenUsage(
             MagicLibraryTelemetry.ChatOperation,
             MagicLibraryTelemetry.SystemOneClassifierComponent,
-            relevance?.Usage?.InputTokens,
-            relevance?.Usage?.OutputTokens);
-        return !TryGetProbability(relevance, RetrievalQuestionKey, out var probability) ||
-               probability > MaximumRetrievalNeededProbabilityToSkip;
+            evaluation?.Usage?.InputTokens,
+            evaluation?.Usage?.OutputTokens);
+
+        var requiresBookRetrieval =
+            !TryGetProbability(evaluation, RetrievalQuestionKey, out var retrievalProbability) ||
+            retrievalProbability > MaximumRetrievalNeededProbabilityToSkip;
+        return new UserMessageEvaluation(requiresBookRetrieval);
     }
 }

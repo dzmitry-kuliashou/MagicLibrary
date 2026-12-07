@@ -99,7 +99,7 @@ public sealed class DependencyInjectionTests
         if (includeEvaluator)
         {
             var evaluator = serviceProvider.GetRequiredService<IUserMessageRelevanceEvaluator>();
-            await evaluator.IsRelevantAsync(
+            await evaluator.EvaluateAsync(
                 Message.Create(MessageRole.User, "A book question.", []),
                 CancellationToken.None);
         }

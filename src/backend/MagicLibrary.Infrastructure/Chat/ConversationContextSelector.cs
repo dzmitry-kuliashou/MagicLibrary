@@ -12,6 +12,7 @@ public sealed class ConversationContextSelector(
     : SystemOneClassifierBase(httpClient, model), IConversationContextSelector
 {
     private const double RelevantMessageProbabilityThreshold = 0.5;
+    private const int MaxPriorUserMessages = 2;
     private const string MessageQuestionPrefix = "message_";
 
     public async Task<ConversationContextSelection> SelectAsync(
@@ -55,19 +56,39 @@ public sealed class ConversationContextSelector(
         ConversationContextSelection CreateFallbackSelection() =>
             new(conversationMessages, latestUserMessage.Content, []);
 
+        var recentUserMessageIndices = messages
+            .Select((message, index) => new { Message = message, Index = index })
+            .Where(item => item.Message.Role == MessageRole.User)
+            .TakeLast(MaxPriorUserMessages + 1)
+            .Select(item => item.Index)
+            .ToHashSet();
+        var latestAssistantMessageIndex = messages
+            .Select((message, index) => new { Message = message, Index = index })
+            .LastOrDefault(item =>
+                item.Index < latestUserMessageIndex &&
+                item.Message.Role == MessageRole.Assistant)
+            ?.Index;
         var selectableMessages = messages
             .Select((message, index) => new { Message = message, Index = index })
-            .Where(item => item.Message.Role != MessageRole.System)
+            .Where(item =>
+                recentUserMessageIndices.Contains(item.Index) ||
+                item.Index == latestAssistantMessageIndex)
             .ToArray();
         var questions = new Dictionary<string, SystemOneQuestion>(StringComparer.Ordinal);
         foreach (var item in selectableMessages)
         {
+            var instructions = item.Message.Role == MessageRole.Assistant
+                ? "Does this assistant response add information needed to form a useful book-retrieval query for embedding? " +
+                  "Answer yes only when it provides a missing subject, reference, title, author, or other search detail absent " +
+                  "from the user messages. Do not include it merely as conversation history for answer generation."
+                : "Is this user message useful for forming a book-retrieval query to embed for the latest request? " +
+                  "Answer yes when it provides necessary search context, and no when it is unrelated. " +
+                  "Do not judge whether it is needed as conversation history for answer generation.";
             questions.Add(
                 GetMessageQuestionKey(item.Index),
                 new SystemOneQuestion(
                     "noul",
-                    $"Is the message at original index {item.Index} relevant to understanding or retrieving information for the latest user request? " +
-                    "Answer yes when it provides necessary context or identifies relevant books, and no when it is unrelated."));
+                    instructions));
         }
 
         var selection = await SendAsync(

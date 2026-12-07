@@ -652,6 +652,56 @@ public sealed class LibraryChatAgentTests
     }
 
     [Fact]
+    public async Task StreamAsync_SelfContainedRequest_UsesContextSelectionAndLatestQuestionForSearch()
+    {
+        var earlierUserMessage = Message.Create(MessageRole.User, "An earlier question.", []);
+        var earlierAssistantMessage = Message.Create(MessageRole.Assistant, "An earlier answer.", []);
+        var latestUserMessage = Message.Create(MessageRole.User, "Who is Corwin?", []);
+        Message[] messages = [earlierUserMessage, earlierAssistantMessage, latestUserMessage];
+        var selection = new ConversationContextSelection(messages, latestUserMessage.Content, []);
+        var contextSelector = new Mock<IConversationContextSelector>();
+        var (agent, search, client) = CreateAgent(
+            selection,
+            contextSelector: contextSelector);
+        IReadOnlyList<ChatMessage>? answerMessages = null;
+        client
+            .Setup(service => service.GetStreamingResponseAsync(
+                It.IsAny<IEnumerable<ChatMessage>>(),
+                It.IsAny<ChatOptions?>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((IEnumerable<ChatMessage> chatMessages, ChatOptions? _, CancellationToken _) =>
+            {
+                answerMessages = chatMessages.ToArray();
+                return GetUpdates("Answer.");
+            });
+
+        await StreamAsync(agent, messages);
+
+        contextSelector.Verify(
+            service => service.SelectAsync(
+                messages,
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+        search.Verify(
+            service => service.SearchChunksAsync(
+                latestUserMessage.Content,
+                It.IsAny<IReadOnlyCollection<Guid>?>(),
+                It.IsAny<CancellationToken>()),
+            Times.Once);
+        var capturedHistory = answerMessages
+            ?.Where(message => message.Role == ChatRole.User || message.Role == ChatRole.Assistant)
+            .Select(message => message.Text)
+            .ToArray()
+            ?? throw new InvalidOperationException("The answer client was not called.");
+        Assert.Contains(
+            capturedHistory,
+            text => text.Contains(earlierUserMessage.Content, StringComparison.Ordinal));
+        Assert.Contains(
+            capturedHistory,
+            text => text.Contains(earlierAssistantMessage.Content, StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task StreamAsync_NoBookRetrieval_DoesNotSearchExplicitBook()
     {
         const string query = "An out-of-scope request.";
@@ -784,10 +834,10 @@ public sealed class LibraryChatAgentTests
         {
             var mockRelevanceEvaluator = new Mock<IUserMessageRelevanceEvaluator>();
             mockRelevanceEvaluator
-                .Setup(service => service.IsRelevantAsync(
+                .Setup(service => service.EvaluateAsync(
                     It.IsAny<Message>(),
                     It.IsAny<CancellationToken>()))
-                .ReturnsAsync(isRelevant);
+                .ReturnsAsync(new UserMessageEvaluation(isRelevant));
             relevanceEvaluator = mockRelevanceEvaluator.Object;
         }
 

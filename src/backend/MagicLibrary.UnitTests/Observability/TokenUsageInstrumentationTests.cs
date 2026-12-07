@@ -67,7 +67,7 @@ public sealed class TokenUsageInstrumentationTests
                 httpClient,
                 "test-model",
                 NullLogger<UserMessageRelevanceEvaluator>.Instance);
-            await evaluator.IsRelevantAsync(userMessage, CancellationToken.None);
+            await evaluator.EvaluateAsync(userMessage, CancellationToken.None);
         }
 
         using (var httpClient = CreateSystemOneClient(usage))
@@ -123,10 +123,10 @@ public sealed class TokenUsageInstrumentationTests
                 GetUpdates(CreateStreamingChatResponseUpdate(usage)));
         var relevanceEvaluator = new Mock<IUserMessageRelevanceEvaluator>();
         relevanceEvaluator
-            .Setup(evaluator => evaluator.IsRelevantAsync(
+            .Setup(evaluator => evaluator.EvaluateAsync(
                 It.IsAny<Message>(),
                 It.IsAny<CancellationToken>()))
-            .ReturnsAsync(false);
+            .ReturnsAsync(new UserMessageEvaluation(false));
         var agent = new LibraryChatAgent(
             ragClient.Object,
             Mock.Of<ILibraryChatSearch>(),

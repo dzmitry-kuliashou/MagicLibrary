@@ -4,7 +4,10 @@ namespace MagicLibrary.Application.Chat;
 
 public interface IUserMessageRelevanceEvaluator
 {
-    Task<bool> IsRelevantAsync(
+    Task<UserMessageEvaluation> EvaluateAsync(
         Message latestUserMessage,
         CancellationToken cancellationToken);
 }
+
+public sealed record UserMessageEvaluation(
+    bool RequiresBookRetrieval);

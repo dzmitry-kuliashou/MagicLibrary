@@ -29,12 +29,12 @@ public sealed class LibraryChatAgent(
             throw new ArgumentException("At least one user message is required.", nameof(messages));
         }
 
-        var isRelevant = await relevanceEvaluator.IsRelevantAsync(
+        var evaluation = await relevanceEvaluator.EvaluateAsync(
             latestUserMessage,
             cancellationToken);
         IReadOnlyList<Message> answerMessages = messages;
         IReadOnlyList<RetrievedLibraryChunk> chunks = [];
-        if (isRelevant)
+        if (evaluation.RequiresBookRetrieval)
         {
             var context = await contextSelector.SelectAsync(messages, cancellationToken);
             answerMessages = context.Messages;

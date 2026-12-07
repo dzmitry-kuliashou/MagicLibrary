@@ -33,7 +33,7 @@ public sealed class UserMessageRelevanceEvaluatorTests
     [InlineData(0.19, false)]
     [InlineData(0.2, false)]
     [InlineData(0.2001, true)]
-    public async Task IsRelevantAsync_UsesCurrentRetrievalThresholdAndOnlyTheProvidedMessage(
+    public async Task EvaluateAsync_UsesRetrievalThresholdAndOnlyTheProvidedMessage(
         double retrievalNeededProbability,
         bool expectedRelevance)
     {
@@ -59,9 +59,8 @@ public sealed class UserMessageRelevanceEvaluatorTests
             }));
         using (httpClient)
         {
-            var result = await evaluator.IsRelevantAsync(latestUserMessage, CancellationToken.None);
-
-            Assert.Equal(expectedRelevance, result);
+            var result = await evaluator.EvaluateAsync(latestUserMessage, CancellationToken.None);
+            Assert.Equal(expectedRelevance, result.RequiresBookRetrieval);
 
             var requestBody = handler.RequestBody
                 ?? throw new InvalidOperationException("The System One request was not captured.");
@@ -73,6 +72,9 @@ public sealed class UserMessageRelevanceEvaluatorTests
             Assert.Equal("message", message.Name);
             Assert.Equal(JsonValueKind.String, message.Value.ValueKind);
             Assert.Equal(latestUserMessage.Content, message.Value.GetString());
+            var questions = requestDocument.RootElement.GetProperty("questions");
+            Assert.Single(questions.EnumerateObject());
+            Assert.Equal("noul", questions.GetProperty("requiresBookRetrieval").GetProperty("type").GetString());
         }
     }
 
@@ -83,7 +85,7 @@ public sealed class UserMessageRelevanceEvaluatorTests
     [InlineData("""{"answers":{"requiresBookRetrieval":{"type":"other","noul":0.1}}}""")]
     [InlineData("""{"answers":{"requiresBookRetrieval":{"type":"noul","noul":1.1}}}""")]
     [InlineData("""{"answers":{"requiresBookRetrieval":{"type":"noul"}}}""")]
-    public async Task IsRelevantAsync_UnusableResponse_ReturnsRelevant(string responseBody)
+    public async Task EvaluateAsync_UnusableResponse_UsesConservativeFallbacks(string responseBody)
     {
         var latestUserMessage = Message.Create(MessageRole.User, "A request.", []);
         var (evaluator, _, httpClient) = CreateEvaluator(
@@ -93,16 +95,16 @@ public sealed class UserMessageRelevanceEvaluatorTests
             }));
         using (httpClient)
         {
-            var result = await evaluator.IsRelevantAsync(latestUserMessage, CancellationToken.None);
+            var result = await evaluator.EvaluateAsync(latestUserMessage, CancellationToken.None);
 
-            Assert.True(result);
+            Assert.True(result.RequiresBookRetrieval);
         }
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task IsRelevantAsync_HttpFailure_Propagates(bool simulateTransportFailure)
+    public async Task EvaluateAsync_HttpFailure_Propagates(bool simulateTransportFailure)
     {
         var latestUserMessage = Message.Create(MessageRole.User, "A request.", []);
         Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> responseFactory =
@@ -114,7 +116,7 @@ public sealed class UserMessageRelevanceEvaluatorTests
         using (httpClient)
         {
             await Assert.ThrowsAsync<HttpRequestException>(
-                () => evaluator.IsRelevantAsync(latestUserMessage, CancellationToken.None));
+                () => evaluator.EvaluateAsync(latestUserMessage, CancellationToken.None));
         }
     }
 

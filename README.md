@@ -35,10 +35,10 @@ The frontend does not currently have a separate semantic-search screen, PDF uplo
 
 `LibraryChatAgent` coordinates several model-backed stages rather than delegating to autonomous agents:
 
-1. The System One model (`tev1:4b` by default) evaluates whether the latest user message needs book evidence and selects useful conversation context for retrieval.
+1. The System One model (`tev1:4b` by default) evaluates whether the latest user message needs book evidence.
 2. For library-wide chat, the chat model (`qwen3:4b` by default) extracts title, author, and keyword terms to identify candidate books.
-3. The embedding model (`nomic-embed-text:latest` by default) embeds a retrieval query built from the latest message and selected prior messages. pgvector retrieves relevant chunks, scoped to the current book when chatting from a book page.
-4. The chat model generates the streamed answer using conversation history and retrieved evidence. Source references are saved with the assistant message.
+3. For every request that needs book retrieval, System One selects retrieval context from the latest user message, up to two earlier user messages, and the latest assistant response when it adds useful search context. The embedding model (`nomic-embed-text:latest` by default) embeds the selected retrieval query. This selection is only for retrieval; the answer model still receives the full conversation history.
+4. pgvector retrieves relevant chunks, scoped to the current book when chatting from a book page, and the chat model generates the streamed answer using the full conversation history and retrieved evidence. Source references are saved with the assistant message.
 
 The System One model is configured separately under `SystemOne:Model`; it is not the embedding model or the answer-generation model.
 

@@ -75,7 +75,7 @@ public sealed class ConversationContextSelectorTests
     }
 
     [Fact]
-    public async Task SelectAsync_FollowUpNeedsOlderContext_ReturnsAllHistory()
+    public async Task SelectAsync_FollowUpNeedsOlderUserContext_ExcludesOlderAssistantResponses()
     {
         var earthseaReference = SourceReference.Create(
             Guid.NewGuid(),
@@ -112,13 +112,11 @@ public sealed class ConversationContextSelectorTests
         var retrievalQuery = string.Join(
             Environment.NewLine,
             earthseaUserMessage.Content,
-            earthseaAssistantMessage.Content,
             latestUserMessage.Content);
 
         var responseBody = CreateSystemOneResponse(
             0.99,
             (0, 0.99),
-            (1, 0.99),
             (2, 0.1),
             (3, 0.1),
             (4, 0.99));
@@ -129,7 +127,102 @@ public sealed class ConversationContextSelectorTests
 
         Assert.Equal(messages, result.Messages);
         Assert.Equal(retrievalQuery, result.RetrievalQuery);
-        Assert.Equal([earthseaReference], result.PriorSourceReferences);
+        Assert.Empty(result.PriorSourceReferences);
+    }
+
+    [Fact]
+    public async Task SelectAsync_LimitsContextPromptToThreeUserMessagesAndLatestAssistantResponse()
+    {
+        var sourceReference = SourceReference.Create(
+            Guid.NewGuid(),
+            "The Hobbit",
+            15,
+            Guid.NewGuid());
+        var oldUserMessage = Message.Create(MessageRole.User, "An old unrelated question.", []);
+        var oldAssistantMessage = Message.Create(
+            MessageRole.Assistant,
+            "An old unrelated answer.",
+            []);
+        var firstRecentUserMessage = Message.Create(MessageRole.User, "Who wrote The Hobbit?", []);
+        var oldRecentAssistantMessage = Message.Create(
+            MessageRole.Assistant,
+            "J.R.R. Tolkien wrote The Hobbit.",
+            []);
+        var secondRecentUserMessage = Message.Create(MessageRole.User, "Was it popular?", []);
+        var latestAssistantMessage = Message.Create(
+            MessageRole.Assistant,
+            "It was widely acclaimed, and Tolkien also wrote The Silmarillion.",
+            [sourceReference]);
+        var latestUserMessage = Message.Create(MessageRole.User, "What else did he write?", []);
+        Message[] messages =
+        [
+            oldUserMessage,
+            oldAssistantMessage,
+            firstRecentUserMessage,
+            oldRecentAssistantMessage,
+            secondRecentUserMessage,
+            latestAssistantMessage,
+            latestUserMessage
+        ];
+        string? receivedRequestBody = null;
+        var responseBody = CreateSystemOneResponse(
+            0.99,
+            (2, 0.99),
+            (4, 0.1),
+            (5, 0.99),
+            (6, 0.99));
+        using var httpClient = CreateHttpClient(
+            responseBody,
+            (_, requestBody) => receivedRequestBody = requestBody);
+        var selector = CreateSelector(httpClient);
+
+        var result = await selector.SelectAsync(messages, CancellationToken.None);
+
+        Assert.Equal(messages, result.Messages);
+        Assert.Equal(
+            string.Join(
+                Environment.NewLine,
+                firstRecentUserMessage.Content,
+                latestAssistantMessage.Content,
+                latestUserMessage.Content),
+            result.RetrievalQuery);
+        Assert.Equal([sourceReference], result.PriorSourceReferences);
+        using var requestDocument = JsonDocument.Parse(
+            receivedRequestBody
+            ?? throw new InvalidOperationException("The System One request was not captured."));
+        var stateMessages = requestDocument.RootElement
+            .GetProperty("state")
+            .GetProperty("messages")
+            .EnumerateArray()
+            .ToArray();
+        Assert.Equal([2, 4, 5, 6], stateMessages.Select(message => message.GetProperty("index").GetInt32()));
+        Assert.DoesNotContain(
+            stateMessages,
+            message => message.GetProperty("index").GetInt32() is 1 or 3);
+        var assistantQuestion = requestDocument.RootElement
+            .GetProperty("questions")
+            .GetProperty("message_5")
+            .GetProperty("instructions")
+            .GetString();
+        var assistantInstructions = assistantQuestion
+            ?? throw new InvalidOperationException("The assistant question was not created.");
+        Assert.Contains(
+            "book-retrieval query for embedding",
+            assistantInstructions,
+            StringComparison.Ordinal);
+        Assert.Contains("conversation history for answer generation", assistantInstructions, StringComparison.Ordinal);
+        var userQuestion = requestDocument.RootElement
+            .GetProperty("questions")
+            .GetProperty("message_2")
+            .GetProperty("instructions")
+            .GetString();
+        var userInstructions = userQuestion
+            ?? throw new InvalidOperationException("The user question was not created.");
+        Assert.Contains(
+            "book-retrieval query to embed",
+            userInstructions,
+            StringComparison.Ordinal);
+        Assert.Contains("Do not judge whether it is needed", userInstructions, StringComparison.Ordinal);
     }
 
     [Fact]
