@@ -1,13 +1,16 @@
+using System.Diagnostics.Metrics;
 using ErrorOr;
 using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.ConfigurationOptions;
 using MagicLibrary.Application.EmbeddingGeneration;
 using MagicLibrary.Application.Errors;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Application.Queries;
 using MagicLibrary.Contract.Responses;
 using MagicLibrary.Core.Aggregates;
 using MagicLibrary.Infrastructure.Chat;
 using MediatR;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
@@ -150,6 +153,75 @@ public sealed class LibraryChatSearchTests
     }
 
     [Fact]
+    public async Task SearchChunksAsync_RecordsDistinctRetrievedBookCount()
+    {
+        const string query = "Find passages from the library.";
+        var firstBookId = Guid.NewGuid();
+        var secondBookId = Guid.NewGuid();
+        var embedding = new[] { 0.1f, 0.2f, 0.3f };
+        IReadOnlyList<DocumentChunk> chunks =
+        [
+            DocumentChunk.Create(firstBookId, 1, 1, "First chunk.", embedding, "test-provider", "test-model"),
+            DocumentChunk.Create(firstBookId, 2, 1, "Second chunk.", embedding, "test-provider", "test-model"),
+            DocumentChunk.Create(secondBookId, 3, 2, "Third chunk.", embedding, "test-provider", "test-model")
+        ];
+        var measurements = new List<(long Value, Dictionary<string, object?> Tags)>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter.Name == MagicLibraryTelemetry.MeterName &&
+                instrument.Name == "magiclibrary.ai.books.retrieved")
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, measurement, tags, _) =>
+        {
+            if (instrument.Name == "magiclibrary.ai.books.retrieved")
+            {
+                measurements.Add((
+                    measurement,
+                    tags.ToArray().ToDictionary(tag => tag.Key, tag => tag.Value)));
+            }
+        });
+        listener.Start();
+        _embeddingGenerator
+            .Setup(generator => generator.GenerateAsync(query, CancellationToken.None))
+            .ReturnsAsync(embedding);
+        _sender
+            .Setup(sender => sender.Send(
+                It.IsAny<SearchDocumentChunksQuery>(),
+                CancellationToken.None))
+            .ReturnsAsync(chunks);
+        _sender
+            .Setup(sender => sender.Send(
+                It.Is<GetBookByIdQuery>(request => request.Id == firstBookId),
+                CancellationToken.None))
+            .ReturnsAsync((ErrorOr<Book>)BookErrors.BookNotFound(firstBookId));
+        _sender
+            .Setup(sender => sender.Send(
+                It.Is<GetBookByIdQuery>(request => request.Id == secondBookId),
+                CancellationToken.None))
+            .ReturnsAsync((ErrorOr<Book>)BookErrors.BookNotFound(secondBookId));
+        var search = CreateSearch();
+
+        var result = await search.SearchChunksAsync(query, null, CancellationToken.None);
+
+        Assert.Equal(3, result.Count);
+        var measurement = Assert.Single(measurements);
+        Assert.Equal(2, measurement.Value);
+        Assert.Equal(
+            MagicLibraryTelemetry.ChatOperation,
+            measurement.Tags[MagicLibraryTelemetry.OperationTag]);
+        Assert.Equal(
+            MagicLibraryTelemetry.SemanticSearchComponent,
+            measurement.Tags[MagicLibraryTelemetry.ComponentTag]);
+        Assert.Equal(
+            MagicLibraryTelemetry.SemanticSearchStage,
+            measurement.Tags[MagicLibraryTelemetry.StageTag]);
+    }
+
+    [Fact]
     public async Task SearchChunksAsync_MissingBookTitle_KeepsChunkWithoutSourceReference()
     {
         const string query = "Where does Bilbo find the ring?";
@@ -214,6 +286,7 @@ public sealed class LibraryChatSearchTests
             _sender.Object,
             _embeddingGenerator.Object,
             Options.Create(new VectorSearchOptions { TopK = topK }),
-            _bookSearchTermExtractor.Object);
+            _bookSearchTermExtractor.Object,
+            NullLogger<LibraryChatSearch>.Instance);
     }
 }

@@ -1,9 +1,14 @@
 using MagicLibrary.Application.Chat;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Core.ValueObjects;
+using Microsoft.Extensions.Logging;
 
 namespace MagicLibrary.Infrastructure.Chat;
 
-public sealed class ConversationContextSelector(HttpClient httpClient, string model)
+public sealed class ConversationContextSelector(
+    HttpClient httpClient,
+    string model,
+    ILogger<ConversationContextSelector> logger)
     : SystemOneClassifierBase(httpClient, model), IConversationContextSelector
 {
     private const double RelevantMessageProbabilityThreshold = 0.5;
@@ -15,6 +20,26 @@ public sealed class ConversationContextSelector(HttpClient httpClient, string mo
     {
         ArgumentNullException.ThrowIfNull(messages);
 
+        var (selection, usage) = await AiStageTelemetry.TrackAsync(
+            logger,
+            MagicLibraryTelemetry.ChatOperation,
+            MagicLibraryTelemetry.ConversationContextComponent,
+            MagicLibraryTelemetry.SelectConversationContextStage,
+            ModelName,
+            cancellationToken,
+            () => SelectCoreAsync(messages, cancellationToken));
+        AiStageTelemetry.RecordTokenUsage(
+            MagicLibraryTelemetry.ChatOperation,
+            MagicLibraryTelemetry.ConversationContextComponent,
+            usage?.InputTokens,
+            usage?.OutputTokens);
+        return selection;
+    }
+
+    private async Task<(ConversationContextSelection Selection, SystemOneUsage? Usage)> SelectCoreAsync(
+        IReadOnlyList<Message> messages,
+        CancellationToken cancellationToken)
+    {
         var latestUserMessageIndex = Enumerable.Range(0, messages.Count)
             .LastOrDefault(index => messages[index].Role == MessageRole.User, -1);
         if (latestUserMessageIndex < 0)
@@ -61,7 +86,7 @@ public sealed class ConversationContextSelector(HttpClient httpClient, string mo
             cancellationToken);
         if (selection is null)
         {
-            return CreateFallbackSelection();
+            return (CreateFallbackSelection(), null);
         }
 
         var selectedIndices = new List<int>();
@@ -72,7 +97,7 @@ public sealed class ConversationContextSelector(HttpClient httpClient, string mo
                     GetMessageQuestionKey(item.Index),
                     out var relevanceProbability))
             {
-                return CreateFallbackSelection();
+                return (CreateFallbackSelection(), selection.Usage);
             }
 
             if (item.Index == latestUserMessageIndex ||
@@ -88,7 +113,7 @@ public sealed class ConversationContextSelector(HttpClient httpClient, string mo
             orderedIndices.Select(index => messages[index].Content));
         if (string.IsNullOrWhiteSpace(retrievalQuery))
         {
-            return CreateFallbackSelection();
+            return (CreateFallbackSelection(), selection.Usage);
         }
 
         var priorSourceReferences = orderedIndices
@@ -97,10 +122,12 @@ public sealed class ConversationContextSelector(HttpClient httpClient, string mo
             .Distinct()
             .ToArray();
 
-        return new ConversationContextSelection(
-            conversationMessages,
-            retrievalQuery,
-            priorSourceReferences);
+        return (
+            new ConversationContextSelection(
+                conversationMessages,
+                retrievalQuery,
+                priorSourceReferences),
+            selection.Usage);
     }
 
     private static string GetMessageQuestionKey(int index) =>

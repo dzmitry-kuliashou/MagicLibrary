@@ -1,15 +1,19 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Application.KeywordExtraction;
 using MagicLibrary.Application.TextProcessing;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace MagicLibrary.Infrastructure.KeywordExtraction;
 
 public sealed class KeywordExtractor(
     IChatClient chatClient,
-    IOptions<KeywordExtractionOptions> options) : IKeywordExtractor
+    IOptions<KeywordExtractionOptions> options,
+    string? model,
+    ILogger<KeywordExtractor> logger) : IKeywordExtractor
 {
     public async Task<IReadOnlyList<string>> ExtractAsync(
         string text,
@@ -33,6 +37,27 @@ public sealed class KeywordExtractor(
                 "KeywordExtraction:MaxGeneratedTokens must be greater than zero.");
         }
 
+        var (keywords, usage) = await AiStageTelemetry.TrackAsync(
+            logger,
+            MagicLibraryTelemetry.IndexingOperation,
+            MagicLibraryTelemetry.KeywordExtractionComponent,
+            MagicLibraryTelemetry.ExtractKeywordsStage,
+            model,
+            cancellationToken,
+            () => ExtractCoreAsync(text, maxResults, cancellationToken));
+        AiStageTelemetry.RecordTokenUsage(
+            MagicLibraryTelemetry.IndexingOperation,
+            MagicLibraryTelemetry.KeywordExtractionComponent,
+            usage?.InputTokenCount,
+            usage?.OutputTokenCount);
+        return keywords;
+    }
+
+    private async Task<(IReadOnlyList<string> Keywords, UsageDetails? Usage)> ExtractCoreAsync(
+        string text,
+        int maxResults,
+        CancellationToken cancellationToken)
+    {
         var prompt = string.Join(
             Environment.NewLine,
             $"Extract up to {maxResults} keyword phrases from the text below.",
@@ -59,14 +84,16 @@ public sealed class KeywordExtractor(
             throw new InvalidOperationException("The chat client returned an invalid keyword response.");
         }
 
-        return keywords
-            .OfType<string>()
-            .Select(keyword => UnicodeTextSanitizer.Sanitize(keyword).Trim())
-            .Where(keyword =>
-                !string.IsNullOrWhiteSpace(keyword) &&
-                CountWords(keyword) <= KeywordExtractionOptions.MaximumPhraseWords)
-            .Take(maxResults)
-            .ToArray();
+        return (
+            keywords
+                .OfType<string>()
+                .Select(keyword => UnicodeTextSanitizer.Sanitize(keyword).Trim())
+                .Where(keyword =>
+                    !string.IsNullOrWhiteSpace(keyword) &&
+                    CountWords(keyword) <= KeywordExtractionOptions.MaximumPhraseWords)
+                .Take(maxResults)
+                .ToArray(),
+            response.Usage);
     }
 
     private static int CountWords(string phrase)

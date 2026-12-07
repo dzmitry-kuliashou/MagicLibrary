@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using MagicLibrary.Core.ValueObjects;
 using MagicLibrary.Infrastructure.Chat;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace MagicLibrary.UnitTests.Infrastructure.Chat;
@@ -32,7 +33,7 @@ public sealed class ConversationContextSelectorTests
             (1, 0.1),
             (2, 0.99));
         using var httpClient = CreateHttpClient(responseBody);
-        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+        var selector = CreateSelector(httpClient);
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
@@ -64,7 +65,7 @@ public sealed class ConversationContextSelectorTests
 
         var responseBody = CreateSystemOneResponse(0.99, (0, 0.99), (1, 0.99), (2, 0.99));
         using var httpClient = CreateHttpClient(responseBody);
-        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+        var selector = CreateSelector(httpClient);
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
@@ -122,7 +123,7 @@ public sealed class ConversationContextSelectorTests
             (3, 0.1),
             (4, 0.99));
         using var httpClient = CreateHttpClient(responseBody);
-        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+        var selector = CreateSelector(httpClient);
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
@@ -143,7 +144,7 @@ public sealed class ConversationContextSelectorTests
         using var httpClient = CreateHttpClient(
             responseBody,
             (_, requestBody) => receivedRequestBody = requestBody);
-        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+        var selector = CreateSelector(httpClient);
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
@@ -179,7 +180,7 @@ public sealed class ConversationContextSelectorTests
         const string responseBody =
             """{"answers":{"message_1":{"type":"noul","noul":0.99}}}""";
         using var httpClient = CreateHttpClient(responseBody);
-        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+        var selector = CreateSelector(httpClient);
 
         var result = await selector.SelectAsync(messages, CancellationToken.None);
 
@@ -195,7 +196,7 @@ public sealed class ConversationContextSelectorTests
         const string responseBody =
             """{"index":0,"role":"system","content":"An echoed system message."}""";
         using var httpClient = CreateHttpClient(responseBody);
-        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+        var selector = CreateSelector(httpClient);
 
         var result = await selector.SelectAsync([latestUserMessage], CancellationToken.None);
 
@@ -219,7 +220,7 @@ public sealed class ConversationContextSelectorTests
             (0, historyRelevanceProbability),
             (1, 0.1));
         using var httpClient = CreateHttpClient(responseBody);
-        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+        var selector = CreateSelector(httpClient);
 
         var result = await selector.SelectAsync(
             [earlierUserMessage, latestUserMessage],
@@ -245,7 +246,7 @@ public sealed class ConversationContextSelectorTests
                 requestPath = request.RequestUri?.AbsolutePath;
                 capturedRequestBody = body;
             });
-        var selector = new ConversationContextSelector(httpClient, "tev1:4b");
+        var selector = CreateSelector(httpClient);
 
         await selector.SelectAsync([latestUserMessage], CancellationToken.None);
 
@@ -285,6 +286,9 @@ public sealed class ConversationContextSelectorTests
 
         return JsonSerializer.Serialize(new { model = "tev1:4b", answers });
     }
+
+    private static ConversationContextSelector CreateSelector(HttpClient httpClient) =>
+        new(httpClient, "tev1:4b", NullLogger<ConversationContextSelector>.Instance);
 
     private static HttpClient CreateHttpClient(
         string responseBody,

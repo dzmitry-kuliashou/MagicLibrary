@@ -1,7 +1,10 @@
+using System.Diagnostics;
 using System.Net;
 using MagicLibrary.Application.ConfigurationOptions;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Infrastructure.EmbeddingGeneration;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
@@ -12,6 +15,43 @@ namespace MagicLibrary.UnitTests.EmbeddingGeneration;
 
 public sealed class EmbeddingGeneratorTests
 {
+    [Fact]
+    public async Task GenerateAsync_UsesActiveIndexingOperation()
+    {
+        var (generator, _) = CreateGenerator(
+            (_, _, _) => Task.FromResult(CreateEmbeddings([0.1f, 0.2f, 0.3f])));
+        var expectedParentSpanId = default(ActivitySpanId);
+        Activity? stoppedEmbeddingActivity = null;
+        using var activityListener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == MagicLibraryTelemetry.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentSpanId == expectedParentSpanId &&
+                    activity.OperationName == MagicLibraryTelemetry.GenerateEmbeddingStage)
+                {
+                    stoppedEmbeddingActivity = activity;
+                }
+            }
+        };
+        ActivitySource.AddActivityListener(activityListener);
+        using var parentActivity = new Activity("test-index-page").Start();
+        parentActivity.SetTag(
+            MagicLibraryTelemetry.OperationTag,
+            MagicLibraryTelemetry.IndexingOperation);
+        expectedParentSpanId = parentActivity.SpanId;
+
+        await generator.GenerateAsync("Text", CancellationToken.None);
+
+        var embeddingActivity = stoppedEmbeddingActivity
+            ?? throw new InvalidOperationException("The embedding stage activity was not recorded.");
+        Assert.Equal(
+            MagicLibraryTelemetry.IndexingOperation,
+            embeddingActivity.GetTagItem(MagicLibraryTelemetry.OperationTag));
+    }
+
     [Fact]
     public async Task GenerateAsync_ValidText_DoesNotOverrideClientModel()
     {
@@ -111,7 +151,8 @@ public sealed class EmbeddingGeneratorTests
         return (
             new EmbeddingGenerator(
                 client.Object,
-                Options.Create(options ?? CreateOptions())),
+                Options.Create(options ?? CreateOptions()),
+                NullLogger<EmbeddingGenerator>.Instance),
             client);
     }
 

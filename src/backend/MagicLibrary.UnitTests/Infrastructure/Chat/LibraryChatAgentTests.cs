@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using System.Net;
 using MagicLibrary.Application.Chat;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Core.ValueObjects;
 using MagicLibrary.Infrastructure.Chat;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
 
@@ -10,6 +13,60 @@ namespace MagicLibrary.UnitTests.Infrastructure.Chat;
 
 public sealed class LibraryChatAgentTests
 {
+    [Fact]
+    public async Task StreamAsync_RagGenerationFailure_MarksStageFailed()
+    {
+        Message[] messages = [Message.Create(MessageRole.User, "A book question.", [])];
+        var selection = new ConversationContextSelection(messages, "A book query.", []);
+        var (agent, _, client) = CreateAgent(selection);
+        var expectedParentSpanId = default(ActivitySpanId);
+        Activity? stoppedStageActivity = null;
+        using var activityListener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == MagicLibraryTelemetry.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity =>
+            {
+                if (activity.ParentSpanId == expectedParentSpanId &&
+                    activity.OperationName == MagicLibraryTelemetry.GenerateRagResponseStage)
+                {
+                    stoppedStageActivity = activity;
+                }
+            }
+        };
+        ActivitySource.AddActivityListener(activityListener);
+        using var parentActivity = new Activity("test-parent").Start();
+        expectedParentSpanId = parentActivity.SpanId;
+        client
+            .Setup(service => service.GetStreamingResponseAsync(
+                It.IsAny<IEnumerable<ChatMessage>>(),
+                It.IsAny<ChatOptions?>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((IEnumerable<ChatMessage> _, ChatOptions? _, CancellationToken _) =>
+                GetFailingUpdates());
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await StreamAsync(agent, messages));
+
+        Assert.Equal("Provider failure details must not be recorded.", exception.Message);
+        var failedActivity = stoppedStageActivity
+            ?? throw new InvalidOperationException("The RAG stage activity was not recorded.");
+        Assert.Equal(ActivityStatusCode.Error, failedActivity.Status);
+        Assert.Equal(
+            MagicLibraryTelemetry.FailedOutcome,
+            failedActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
+        Assert.Equal(
+            nameof(InvalidOperationException),
+            failedActivity.GetTagItem(MagicLibraryTelemetry.ErrorTypeTag));
+        var exceptionEvent = Assert.Single(failedActivity.Events);
+        Assert.Equal("exception", exceptionEvent.Name);
+        Assert.Equal(
+            nameof(InvalidOperationException),
+            exceptionEvent.Tags.Single(tag => tag.Key == MagicLibraryTelemetry.ExceptionTypeTag).Value);
+        Assert.DoesNotContain(exceptionEvent.Tags, tag => tag.Key == "exception.message");
+    }
+
     [Fact]
     public async Task StreamAsync_ExplicitBookId_RetrievesOnlyRequestedBookBeforeAnswering()
     {
@@ -483,7 +540,8 @@ public sealed class LibraryChatAgentTests
         };
         var relevanceEvaluator = new UserMessageRelevanceEvaluator(
             evaluatorHttpClient,
-            "system-one-test");
+            "system-one-test",
+            NullLogger<UserMessageRelevanceEvaluator>.Instance);
         var (agent, _, _) = CreateAgent(
             selection,
             contextSelector: contextSelector,
@@ -738,7 +796,9 @@ public sealed class LibraryChatAgentTests
                 client.Object,
                 search.Object,
                 contextSelector.Object,
-                relevanceEvaluator),
+                relevanceEvaluator,
+                "chat-test",
+                NullLogger<LibraryChatAgent>.Instance),
             search,
             client);
     }
@@ -778,5 +838,12 @@ public sealed class LibraryChatAgentTests
             yield return new ChatResponseUpdate(ChatRole.Assistant, delta);
             await Task.Yield();
         }
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> GetFailingUpdates()
+    {
+        yield return new ChatResponseUpdate(ChatRole.Assistant, "Partial response.");
+        await Task.Yield();
+        throw new InvalidOperationException("Provider failure details must not be recorded.");
     }
 }

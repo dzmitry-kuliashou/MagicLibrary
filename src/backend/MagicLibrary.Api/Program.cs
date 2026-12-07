@@ -1,3 +1,4 @@
+using MagicLibrary.Api.Observability;
 using MagicLibrary.Application;
 using MagicLibrary.Application.ConfigurationOptions;
 using MagicLibrary.Infrastructure;
@@ -10,6 +11,7 @@ if (string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
 
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddApplication();
+builder.Services.AddMagicLibraryTelemetry(builder.Configuration);
 builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();

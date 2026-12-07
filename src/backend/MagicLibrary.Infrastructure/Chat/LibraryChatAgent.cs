@@ -1,8 +1,10 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using MagicLibrary.Application.Chat;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Core.ValueObjects;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 
 namespace MagicLibrary.Infrastructure.Chat;
 
@@ -10,7 +12,9 @@ public sealed class LibraryChatAgent(
     IChatClient chatClient,
     ILibraryChatSearch libraryChatSearch,
     IConversationContextSelector contextSelector,
-    IUserMessageRelevanceEvaluator relevanceEvaluator) : ILibraryChatAgent
+    IUserMessageRelevanceEvaluator relevanceEvaluator,
+    string model,
+    ILogger<LibraryChatAgent> logger) : ILibraryChatAgent
 {
     public async IAsyncEnumerable<LibraryChatAgentUpdate> StreamAsync(
         IReadOnlyList<Message> messages,
@@ -65,15 +69,39 @@ public sealed class LibraryChatAgent(
             .Distinct()
             .ToArray();
 
-        await foreach (var update in chatClient.GetStreamingResponseAsync(
-                           BuildAnswerGenerationMessages(answerMessages, latestUserMessage, chunks),
-                           null,
-                           cancellationToken))
+        UsageDetails? usage = null;
+        try
         {
-            if (!string.IsNullOrEmpty(update.Text))
+            await foreach (var update in AiStageTelemetry.TrackAsync(
+                               logger,
+                               MagicLibraryTelemetry.ChatOperation,
+                               MagicLibraryTelemetry.RagComponent,
+                               MagicLibraryTelemetry.GenerateRagResponseStage,
+                               model,
+                               cancellationToken,
+                               token => chatClient.GetStreamingResponseAsync(
+                                   BuildAnswerGenerationMessages(answerMessages, latestUserMessage, chunks),
+                                   null,
+                                   token)))
             {
-                yield return new LibraryChatAgentUpdate(update.Text);
+                if (update.Contents.OfType<UsageContent>().LastOrDefault() is { } usageContent)
+                {
+                    usage = usageContent.Details;
+                }
+
+                if (!string.IsNullOrEmpty(update.Text))
+                {
+                    yield return new LibraryChatAgentUpdate(update.Text);
+                }
             }
+        }
+        finally
+        {
+            AiStageTelemetry.RecordTokenUsage(
+                MagicLibraryTelemetry.ChatOperation,
+                MagicLibraryTelemetry.RagComponent,
+                usage?.InputTokenCount,
+                usage?.OutputTokenCount);
         }
 
         yield return new LibraryChatAgentUpdate(null, sourceReferences);

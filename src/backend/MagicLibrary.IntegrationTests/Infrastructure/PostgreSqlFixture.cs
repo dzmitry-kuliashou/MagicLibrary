@@ -51,7 +51,9 @@ public sealed class PostgreSqlFixture : IAsyncLifetime
             {
                 ["ConnectionStrings:MagicLibrary"] = ConnectionString,
                 ["Chat:BaseUrl"] = "http://localhost",
-                ["Chat:Model"] = "integration-test"
+                ["Chat:Model"] = "integration-test",
+                ["SystemOne:BaseUrl"] = "http://localhost",
+                ["SystemOne:Model"] = "integration-test"
             })
             .Build();
 

@@ -7,6 +7,7 @@ using MagicLibrary.Application.Errors;
 using MagicLibrary.Contract.Requests;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
 
@@ -155,7 +156,9 @@ public sealed class LibraryChatControllerTests
 
     public LibraryChatControllerTests()
     {
-        Controller = new LibraryChatController(Orchestrator.Object)
+        Controller = new LibraryChatController(
+            Orchestrator.Object,
+            NullLogger<LibraryChatController>.Instance)
         {
             ControllerContext = new ControllerContext
             {

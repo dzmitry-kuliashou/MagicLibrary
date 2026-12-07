@@ -9,12 +9,14 @@ public abstract class SystemOneClassifierBase(HttpClient httpClient, string mode
     private static readonly JsonSerializerOptions SerializerOptions =
         new(JsonSerializerDefaults.Web);
 
+    protected string ModelName => model;
+
     protected async Task<SystemOneResponse?> SendAsync(
         object state,
         IReadOnlyDictionary<string, SystemOneQuestion> questions,
         CancellationToken cancellationToken)
     {
-        var request = new SystemOneRequest(model, state, questions);
+        var request = new SystemOneRequest(ModelName, state, questions);
         using var response = await httpClient.PostAsJsonAsync(
             "v1/systemone",
             request,
@@ -71,7 +73,15 @@ public abstract class SystemOneClassifierBase(HttpClient httpClient, string mode
 
     protected sealed record SystemOneResponse(
         [property: JsonPropertyName("answers")]
-        Dictionary<string, SystemOneAnswer?>? Answers);
+        Dictionary<string, SystemOneAnswer?>? Answers,
+        [property: JsonPropertyName("usage")]
+        SystemOneUsage? Usage);
+
+    protected sealed record SystemOneUsage(
+        [property: JsonPropertyName("input_tokens")]
+        long? InputTokens,
+        [property: JsonPropertyName("output_tokens")]
+        long? OutputTokens);
 
     protected sealed record SystemOneAnswer(
         [property: JsonPropertyName("type")]

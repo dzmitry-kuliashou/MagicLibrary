@@ -1,4 +1,5 @@
 using System.Text.Json;
+using MagicLibrary.Api.Observability;
 using MagicLibrary.Api.Results;
 using MagicLibrary.Application.Commands;
 using MagicLibrary.Application.Conversations;
@@ -10,7 +11,8 @@ namespace MagicLibrary.Api.Controllers;
 [ApiController]
 [Route("librarychat")]
 public sealed class LibraryChatController(
-    ILibraryConversationOrchestrator conversationOrchestrator) : ControllerBase
+    ILibraryConversationOrchestrator conversationOrchestrator,
+    ILogger<LibraryChatController> logger) : ControllerBase
 {
     [HttpPost]
     public async Task<IActionResult> Post([FromBody] LibraryChatRequest request)
@@ -25,25 +27,51 @@ public sealed class LibraryChatController(
         }
 
         Response.ContentType = "text/event-stream";
-        await foreach (var streamEvent in streamResult.Value)
+        using var telemetry = AiRequestTelemetry.StartRequest(logger, AiRequestOperation.Chat);
+        try
         {
-            var (eventName, data) = streamEvent switch
+            await foreach (var streamEvent in streamResult.Value)
             {
-                ChatStreamEvent.Status status =>
-                    ("status", JsonSerializer.Serialize(new { conversationId = status.ConversationId })),
-                ChatStreamEvent.Thinking thinking =>
-                    ("thinking", JsonSerializer.Serialize(new { delta = thinking.Delta })),
-                ChatStreamEvent.Text text =>
-                    ("text", JsonSerializer.Serialize(new { delta = text.Delta })),
-                ChatStreamEvent.Completed =>
-                    ("completed", "{}"),
-                ChatStreamEvent.Error error =>
-                    ("error", JsonSerializer.Serialize(new { message = error.Message })),
-                _ => throw new ArgumentOutOfRangeException(nameof(streamEvent), streamEvent, null)
-            };
+                var (eventName, data) = streamEvent switch
+                {
+                    ChatStreamEvent.Status status =>
+                        ("status", JsonSerializer.Serialize(new { conversationId = status.ConversationId })),
+                    ChatStreamEvent.Thinking thinking =>
+                        ("thinking", JsonSerializer.Serialize(new { delta = thinking.Delta })),
+                    ChatStreamEvent.Text text =>
+                        ("text", JsonSerializer.Serialize(new { delta = text.Delta })),
+                    ChatStreamEvent.Completed =>
+                        ("completed", "{}"),
+                    ChatStreamEvent.Error error =>
+                        ("error", JsonSerializer.Serialize(new { message = error.Message })),
+                    _ => throw new ArgumentOutOfRangeException(nameof(streamEvent), streamEvent, null)
+                };
 
-            await Response.WriteAsync($"event: {eventName}\ndata: {data}\n\n", cancellationToken);
-            await Response.Body.FlushAsync(cancellationToken);
+                if (streamEvent is ChatStreamEvent.Completed)
+                {
+                    telemetry.Complete();
+                }
+                else if (streamEvent is ChatStreamEvent.Error)
+                {
+                    telemetry.Fail();
+                }
+
+                await Response.WriteAsync($"event: {eventName}\ndata: {data}\n\n", cancellationToken);
+                await Response.Body.FlushAsync(cancellationToken);
+            }
+        }
+        catch (Exception exception)
+        {
+            if (cancellationToken.IsCancellationRequested)
+            {
+                telemetry.Cancel();
+            }
+            else
+            {
+                telemetry.Fail(exception.GetType());
+            }
+
+            throw;
         }
 
         return new EmptyResult();

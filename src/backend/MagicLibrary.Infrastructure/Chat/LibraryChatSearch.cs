@@ -1,9 +1,11 @@
 using MagicLibrary.Application.ConfigurationOptions;
 using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.EmbeddingGeneration;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Application.Queries;
 using MagicLibrary.Core.ValueObjects;
 using MediatR;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace MagicLibrary.Infrastructure.Chat;
@@ -12,7 +14,8 @@ public sealed class LibraryChatSearch(
     ISender sender,
     IEmbeddingGenerator embeddingGenerator,
     IOptions<VectorSearchOptions> vectorSearchOptions,
-    IBookSearchTermExtractor bookSearchTermExtractor)
+    IBookSearchTermExtractor bookSearchTermExtractor,
+    ILogger<LibraryChatSearch> logger)
     : ILibraryChatSearch
 {
     public async Task<IReadOnlyList<Guid>> SearchBooksAsync(
@@ -32,8 +35,18 @@ public sealed class LibraryChatSearch(
             .Concat(searchTerms.KeywordPhrases)
             .ToArray();
 
-        var result = await sender.Send(new SearchBooksQuery(terms), cancellationToken);
-        return result.BookIds;
+        return await AiStageTelemetry.TrackAsync(
+            logger,
+            MagicLibraryTelemetry.ChatOperation,
+            MagicLibraryTelemetry.BookSearchComponent,
+            MagicLibraryTelemetry.SearchBooksStage,
+            null,
+            cancellationToken,
+            async () =>
+            {
+                var result = await sender.Send(new SearchBooksQuery(terms), cancellationToken);
+                return result.BookIds;
+            });
     }
 
     public async Task<IReadOnlyList<RetrievedLibraryChunk>> SearchChunksAsync(
@@ -47,12 +60,34 @@ public sealed class LibraryChatSearch(
         }
 
         var embedding = await embeddingGenerator.GenerateAsync(query, cancellationToken);
-        var chunks = await sender.Send(
-            new SearchDocumentChunksQuery(
-                embedding,
-                bookIds,
-                vectorSearchOptions.Value.TopK),
-            cancellationToken);
+        var stageTags = new[]
+        {
+            new KeyValuePair<string, object?>(
+                MagicLibraryTelemetry.OperationTag,
+                MagicLibraryTelemetry.ChatOperation),
+            new KeyValuePair<string, object?>(
+                MagicLibraryTelemetry.ComponentTag,
+                MagicLibraryTelemetry.SemanticSearchComponent),
+            new KeyValuePair<string, object?>(
+                MagicLibraryTelemetry.StageTag,
+                MagicLibraryTelemetry.SemanticSearchStage)
+        };
+        var chunks = await AiStageTelemetry.TrackAsync(
+            logger,
+            MagicLibraryTelemetry.ChatOperation,
+            MagicLibraryTelemetry.SemanticSearchComponent,
+            MagicLibraryTelemetry.SemanticSearchStage,
+            null,
+            cancellationToken,
+            () => sender.Send(
+                new SearchDocumentChunksQuery(
+                    embedding,
+                    bookIds,
+                    vectorSearchOptions.Value.TopK),
+                cancellationToken));
+        MagicLibraryTelemetry.BooksRetrieved.Record(
+            chunks.Select(chunk => chunk.BookId).Distinct().Count(),
+            stageTags);
 
         var bookTitles = new Dictionary<Guid, string>();
         foreach (var bookId in chunks.Select(chunk => chunk.BookId).Distinct())

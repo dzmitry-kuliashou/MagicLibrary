@@ -1,15 +1,19 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using MagicLibrary.Application.Chat;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Infrastructure.KeywordExtraction;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace MagicLibrary.Infrastructure.Chat;
 
 public sealed class BookSearchTermExtractor(
     IChatClient chatClient,
-    IOptions<KeywordExtractionOptions> options)
+    IOptions<KeywordExtractionOptions> options,
+    string? model,
+    ILogger<BookSearchTermExtractor> logger)
     : IBookSearchTermExtractor
 {
     private static readonly JsonSerializerOptions SerializerOptions =
@@ -27,6 +31,26 @@ public sealed class BookSearchTermExtractor(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(latestUserMessage);
 
+        var (terms, usage) = await AiStageTelemetry.TrackAsync(
+            logger,
+            MagicLibraryTelemetry.ChatOperation,
+            MagicLibraryTelemetry.SearchTermExtractionComponent,
+            MagicLibraryTelemetry.ExtractKeywordsStage,
+            model,
+            cancellationToken,
+            () => ExtractCoreAsync(latestUserMessage, cancellationToken));
+        AiStageTelemetry.RecordTokenUsage(
+            MagicLibraryTelemetry.ChatOperation,
+            MagicLibraryTelemetry.SearchTermExtractionComponent,
+            usage?.InputTokenCount,
+            usage?.OutputTokenCount);
+        return terms;
+    }
+
+    private async Task<(BookSearchTerms Terms, UsageDetails? Usage)> ExtractCoreAsync(
+        string latestUserMessage,
+        CancellationToken cancellationToken)
+    {
         var response = await chatClient.GetResponseAsync(
             [
                 new ChatMessage(
@@ -46,7 +70,7 @@ public sealed class BookSearchTermExtractor(
 
         if (string.IsNullOrWhiteSpace(response.Text))
         {
-            return BookSearchTerms.Empty;
+            return (BookSearchTerms.Empty, response.Usage);
         }
 
         BookSearchTermResponse? extractedTerms;
@@ -58,14 +82,14 @@ public sealed class BookSearchTermExtractor(
         }
         catch (JsonException)
         {
-            return BookSearchTerms.Empty;
+            return (BookSearchTerms.Empty, response.Usage);
         }
 
         if (extractedTerms?.ExactTitleTerms is not { } exactTitleTerms ||
             extractedTerms.ExactAuthorTerms is not { } exactAuthorTerms ||
             extractedTerms.KeywordPhrases is not { } keywordPhrases)
         {
-            return BookSearchTerms.Empty;
+            return (BookSearchTerms.Empty, response.Usage);
         }
 
         var validatedTitleTerms = ValidateExactTerms(exactTitleTerms, latestUserMessage);
@@ -78,13 +102,15 @@ public sealed class BookSearchTermExtractor(
             validatedAuthorTerms.Length == 0 &&
             validatedKeywordPhrases.Length == 0)
         {
-            return BookSearchTerms.Empty;
+            return (BookSearchTerms.Empty, response.Usage);
         }
 
-        return new BookSearchTerms(
-            validatedTitleTerms,
-            validatedAuthorTerms,
-            validatedKeywordPhrases);
+        return (
+            new BookSearchTerms(
+                validatedTitleTerms,
+                validatedAuthorTerms,
+                validatedKeywordPhrases),
+            response.Usage);
     }
 
     private static string[] ValidateExactTerms(string[] terms, string latestUserMessage)

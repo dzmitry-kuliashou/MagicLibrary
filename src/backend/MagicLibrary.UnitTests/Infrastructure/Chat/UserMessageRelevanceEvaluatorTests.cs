@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using MagicLibrary.Core.ValueObjects;
 using MagicLibrary.Infrastructure.Chat;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace MagicLibrary.UnitTests.Infrastructure.Chat;
@@ -20,7 +21,10 @@ public sealed class UserMessageRelevanceEvaluatorTests
             BaseAddress = new Uri("http://localhost:11435")
         };
         return (
-            new UserMessageRelevanceEvaluator(httpClient, "system-one-test"),
+            new UserMessageRelevanceEvaluator(
+                httpClient,
+                "system-one-test",
+                NullLogger<UserMessageRelevanceEvaluator>.Instance),
             handler,
             httpClient);
     }

@@ -16,6 +16,7 @@ using Marten;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using OllamaSharp;
@@ -158,13 +159,15 @@ public static class DependencyInjection
                 serviceProvider
                     .GetRequiredService<IHttpClientFactory>()
                     .CreateClient("OllamaSystemOne"),
-                systemOneModel));
+                systemOneModel,
+                serviceProvider.GetRequiredService<ILogger<ConversationContextSelector>>()));
         services.AddTransient<IUserMessageRelevanceEvaluator>(serviceProvider =>
             new UserMessageRelevanceEvaluator(
                 serviceProvider
                     .GetRequiredService<IHttpClientFactory>()
                     .CreateClient("OllamaSystemOne"),
-                systemOneModel));
+                systemOneModel,
+                serviceProvider.GetRequiredService<ILogger<UserMessageRelevanceEvaluator>>()));
         services.AddTransient<IBookSearchTermExtractor>(serviceProvider =>
         {
             var options = serviceProvider.GetRequiredService<IOptions<LibraryChatOptions>>().Value;
@@ -174,7 +177,9 @@ public static class DependencyInjection
                     chatModel,
                     options.SearchTermExtraction,
                     BookSearchTermExtractor.ResponseFormat),
-                serviceProvider.GetRequiredService<IOptions<KeywordExtractionOptions>>());
+                serviceProvider.GetRequiredService<IOptions<KeywordExtractionOptions>>(),
+                chatModel,
+                serviceProvider.GetRequiredService<ILogger<BookSearchTermExtractor>>());
         });
         services.AddScoped<ILibraryChatSearch, LibraryChatSearch>();
         services.AddTransient<ILibraryChatAgent>(serviceProvider =>
@@ -182,7 +187,8 @@ public static class DependencyInjection
             var options = serviceProvider.GetRequiredService<IOptions<LibraryChatOptions>>().Value;
             return ActivatorUtilities.CreateInstance<LibraryChatAgent>(
                 serviceProvider,
-                CreateChatClient(serviceProvider, chatModel, options.AnswerGeneration));
+                CreateChatClient(serviceProvider, chatModel, options.AnswerGeneration),
+                chatModel);
         });
         services.AddTransient<IKeywordExtractor>(serviceProvider =>
         {
@@ -197,7 +203,11 @@ public static class DependencyInjection
                     ReasoningEffort = ReasoningEffort.None
                 },
                 ChatResponseFormat.Json);
-            return new KeywordExtractor(chatClient, options);
+            return new KeywordExtractor(
+                chatClient,
+                options,
+                chatModel,
+                serviceProvider.GetRequiredService<ILogger<KeywordExtractor>>());
         });
 
         services.AddMarten(options =>

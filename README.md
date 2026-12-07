@@ -96,6 +96,38 @@ The chat model can be changed independently of the embedding model; both use the
 
 Keyword extraction requests structured JSON, disables model thinking, limits each response to `KeywordExtraction:MaxGeneratedTokens` tokens (128 by default), and times out after 60 seconds. A timeout is recorded as a per-book indexing error so the background job can finish instead of remaining in the running state.
 
+## Run the observability stack
+
+Start the telemetry services independently of the API, database, and Ollama:
+
+```sh
+docker compose --profile observability up -d otel-collector prometheus loki tempo grafana
+```
+
+Open the provisioned dashboard at `http://localhost:3000`. Its cumulative token panel aggregates input and output tokens by component since the current API process started.
+
+To stop the observability services without removing their containers or named data volumes:
+
+```sh
+docker compose --profile observability stop otel-collector prometheus loki tempo grafana
+```
+
+The host API defaults to the local Collector's OTLP gRPC endpoint, `http://localhost:4317`. The Compose API service uses `http://otel-collector:4317` on the Compose network. Start the observability profile before the API to receive telemetry. If the Collector is unavailable, application work continues; set `Telemetry__Otlp__Enabled=false` to disable exporting.
+
+```powershell
+dotnet run --project src/backend/MagicLibrary.Api/MagicLibrary.Api.csproj
+```
+
+Set `Telemetry__Otlp__Endpoint` to override the endpoint for a host run. Set `Telemetry__Otlp__Enabled=false` to disable export even when an endpoint is configured.
+
+For an API running in Compose, start the observability stack, then run the API with its configured Collector endpoint:
+
+```sh
+docker compose --profile magic_library_api run --rm --service-ports api
+```
+
+The stack persists data in named Docker volumes and configures no explicit retention limit; stored telemetry can grow over time.
+
 ## Run the API directly
 
 `src/backend/MagicLibrary.Api/appsettings.json` contains non-production localhost defaults for PostgreSQL, chat, System One, and embedding settings. The chat defaults are `http://localhost:11435`, `qwen3:4b`, and a 120-second HTTP timeout (`Chat:TimeoutSeconds`); System One defaults to `http://localhost:11435`; the embedding defaults are `http://localhost:11435`, `nomic-embed-text:latest`, and 768 dimensions. Override them with .NET environment variables as needed. For example, in PowerShell:
