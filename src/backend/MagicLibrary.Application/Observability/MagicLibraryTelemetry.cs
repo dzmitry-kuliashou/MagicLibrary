@@ -47,12 +47,17 @@ public static class MagicLibraryTelemetry
 
     private static readonly double[] RequestDurationBuckets =
     [
-        0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120,
+        0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 90, 120, 180, 240, 300, 420, 600, 900, 1200, 1800,
     ];
 
     private static readonly double[] StageDurationBuckets =
     [
-        0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60,
+        0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 90, 120, 180, 300, 600, 900,
+    ];
+
+    private static readonly double[] BooksRetrievedBuckets =
+    [
+        0, 1, 2, 3, 4, 5, 10, 20, 50,
     ];
 
     public static IReadOnlyList<double> RequestDurationHistogramBoundariesSeconds { get; } =
@@ -60,6 +65,9 @@ public static class MagicLibraryTelemetry
 
     public static IReadOnlyList<double> StageDurationHistogramBoundariesSeconds { get; } =
         Array.AsReadOnly(StageDurationBuckets);
+
+    public static IReadOnlyList<double> BooksRetrievedHistogramBoundaries { get; } =
+        Array.AsReadOnly(BooksRetrievedBuckets);
 
     public static readonly ActivitySource ActivitySource = new(ActivitySourceName);
 

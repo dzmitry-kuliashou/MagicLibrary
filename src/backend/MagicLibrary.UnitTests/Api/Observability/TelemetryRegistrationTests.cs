@@ -1,5 +1,6 @@
 using System.Reflection;
 using MagicLibrary.Api.Observability;
+using MagicLibrary.Application.Observability;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -10,6 +11,16 @@ namespace MagicLibrary.UnitTests.Api.Observability;
 
 public sealed class TelemetryRegistrationTests
 {
+    [Fact]
+    public void HistogramBoundariesCoverLongRequestsAndBookCountResolution()
+    {
+        Assert.Contains(1800d, MagicLibraryTelemetry.RequestDurationHistogramBoundariesSeconds);
+        Assert.Contains(900d, MagicLibraryTelemetry.StageDurationHistogramBoundariesSeconds);
+        Assert.Equal(
+            new double[] { 0, 1, 2, 3, 4, 5, 10, 20, 50 },
+            MagicLibraryTelemetry.BooksRetrievedHistogramBoundaries);
+    }
+
     [Fact]
     public void OpenTelemetryRegistration_EndpointEnablesAllSignals()
     {
@@ -90,7 +101,7 @@ public sealed class TelemetryRegistrationTests
 
         Assert.Equal(0, GetProcessorFactoryCount(loggerOptions));
         Assert.Equal(
-            7,
+            8,
             GetBuilderConfigurationCount(
                 services,
                 "OpenTelemetry.Metrics.IConfigureMeterProviderBuilder"));

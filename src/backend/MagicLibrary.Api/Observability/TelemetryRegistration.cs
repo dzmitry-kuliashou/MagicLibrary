@@ -46,6 +46,12 @@ public static class TelemetryRegistration
                 {
                     Boundaries = MagicLibraryTelemetry.StageDurationHistogramBoundariesSeconds.ToArray(),
                 });
+            metrics.AddView(
+                "magiclibrary.ai.books.retrieved",
+                new ExplicitBucketHistogramConfiguration
+                {
+                    Boundaries = MagicLibraryTelemetry.BooksRetrievedHistogramBoundaries.ToArray(),
+                });
 
             if (otlpEndpoint is not null)
             {
