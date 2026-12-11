@@ -191,6 +191,7 @@ _site/
 # github copilot instructions
 .github/
 /.agents/
+/.ai/task-analysis/
 
 # Local book library
 /Library/
