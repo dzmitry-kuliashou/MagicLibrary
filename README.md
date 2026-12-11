@@ -120,6 +120,20 @@ dotnet run --project src/backend/MagicLibrary.Api/MagicLibrary.Api.csproj
 
 Set `Telemetry__Otlp__Endpoint` to override the endpoint for a host run. Set `Telemetry__Otlp__Enabled=false` to disable export even when an endpoint is configured.
 
+### Telemetry coverage and data
+
+The API exports structured logs, traces, and metrics for AI chat and PDF indexing. Logs record AI request and stage starts and terminal outcomes (completion, failure, or cancellation); traces correlate the chat request with its AI stages. Failures include safe error-type information, not provider payloads.
+
+The main metrics are:
+
+- `magiclibrary.ai.requests`, `magiclibrary.ai.requests.completed`, and `magiclibrary.ai.requests.failed`: chat request counts.
+- `magiclibrary.ai.request.duration` and `magiclibrary.ai.stage.duration`: request and AI-stage durations in seconds. Stage metrics distinguish chat from indexing.
+- `magiclibrary.ai.stage.failures`: failed AI stages.
+- `magiclibrary.ai.books.retrieved`: distinct books represented in semantic-search results, not the number of returned chunks.
+- `magiclibrary.ai.tokens`: provider-reported input and output token counts by AI component and operation.
+
+Token metrics are recorded only when the provider supplies valid usage counts. Missing counts are omitted, never estimated. AI telemetry does not record prompts, generated answers, or document text. Metric labels and application log properties use fixed categories such as operation, component, stage, and token direction; they do not contain user, request, book, or document identifiers.
+
 For an API running in Compose, start the observability stack, then run the API with its configured Collector endpoint:
 
 ```sh
