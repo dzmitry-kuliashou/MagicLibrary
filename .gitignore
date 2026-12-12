@@ -195,3 +195,5 @@ _site/
 
 # Local book library
 /Library/
+# Claude Code
+.claude/
