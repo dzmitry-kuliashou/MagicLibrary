@@ -148,6 +148,7 @@ CMakeLists.txt.user
 !src/backend/MagicLibrary.Api/appsettings.json
 !src/frontend/**/*.json
 !docker/observability/grafana/dashboards/magiclibrary-ai.json
+!.config/dotnet-tools.json
 /src/frontend/node_modules/
 /src/frontend/dist/
 /src/frontend/*.tsbuildinfo

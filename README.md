@@ -164,3 +164,16 @@ dotnet run --project src/backend/MagicLibrary.Api/MagicLibrary.Api.csproj
 ```
 
 The API uses the configured Ollama endpoints for chat, embeddings, and System One classification. Model names and embedding dimensions must match models available in the Ollama instance; pull the models into Ollama before using indexing or chat.
+
+## Evaluation
+
+`src/backend/evaluation/MagicLibrary.Evaluation.sln` is a separate solution that measures answer quality for six fixed chat scenarios with `Microsoft.Extensions.AI.Evaluation`. It is not part of `MagicLibrary.sln`, and its tests are skipped unless `MAGICLIBRARY_RUN_EVALUATIONS=1` is set:
+
+```powershell
+$env:MAGICLIBRARY_RUN_EVALUATIONS = "1"
+dotnet test src/backend/evaluation/MagicLibrary.Evaluation.sln --filter "Category=Evaluation"
+```
+
+Results and judge diagnostics are written under `artifacts/evaluation`, which is git-ignored.
+
+The scores are not reliable enough to judge answer quality. The judge is a small local model (`qwen2.5:3b` by default), and small judges misread correct answers and do not always follow the required output format, so some scores contradict their own written reasons. A larger judge model would be more trustworthy, but it cannot run on a local machine with these resources. This project is for learning AI evaluation practices rather than production-quality measurement, so read each result's reason alongside its score.
