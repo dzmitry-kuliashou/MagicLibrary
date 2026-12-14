@@ -1,8 +1,6 @@
-using System.Diagnostics;
 using MagicLibrary.Application.ConfigurationOptions;
 using MagicLibrary.Application.Observability;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using AiEmbeddingGenerator = Microsoft.Extensions.AI.IEmbeddingGenerator<string, Microsoft.Extensions.AI.Embedding<float>>;
 
@@ -10,36 +8,29 @@ namespace MagicLibrary.Infrastructure.EmbeddingGeneration;
 
 public sealed class EmbeddingGenerator(
     AiEmbeddingGenerator embeddingGenerator,
-    IOptions<EmbeddingOptions> options,
-    ILogger<EmbeddingGenerator> logger)
+    IOptions<EmbeddingOptions> options)
     : MagicLibrary.Application.EmbeddingGeneration.IEmbeddingGenerator
 {
     public async Task<IReadOnlyList<float>> GenerateAsync(
         string text,
+        string operation,
         CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(text);
 
         var embeddingOptions = options.Value;
-        var operation = Activity.Current?.GetTagItem(MagicLibraryTelemetry.OperationTag) as string;
-        if (operation is not (MagicLibraryTelemetry.ChatOperation or MagicLibraryTelemetry.IndexingOperation))
-        {
-            operation = MagicLibraryTelemetry.ChatOperation;
-        }
-
         var (vector, usage) = await AiStageTelemetry.TrackAsync(
-            logger,
             operation,
             MagicLibraryTelemetry.EmbeddingComponent,
             MagicLibraryTelemetry.GenerateEmbeddingStage,
-            embeddingOptions.Model,
             cancellationToken,
             () => GenerateCoreAsync(text, embeddingOptions.Dimensions, cancellationToken));
         AiStageTelemetry.RecordTokenUsage(
             operation,
             MagicLibraryTelemetry.EmbeddingComponent,
             usage?.InputTokenCount,
-            usage?.OutputTokenCount);
+            usage?.OutputTokenCount,
+            embeddingOptions.Model);
         return vector;
     }
 

@@ -1,57 +1,90 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using Microsoft.Extensions.Logging;
 
 namespace MagicLibrary.Application.Observability;
 
 public static class AiStageTelemetry
 {
+    // Records magiclibrary.ai.tokens, the per-operation and per-component token metric. The OpenTelemetry
+    // chat-client middleware reports gen_ai.client.token.usage without those dimensions, and does not see
+    // stages that bypass it (System One), so callers record provider-reported usage here as well.
     public static void RecordTokenUsage(
         string operation,
         string component,
         long? inputTokenCount,
-        long? outputTokenCount)
+        long? outputTokenCount,
+        string? model)
     {
-        RecordTokenCount(operation, component, MagicLibraryTelemetry.InputDirection, inputTokenCount);
-        RecordTokenCount(operation, component, MagicLibraryTelemetry.OutputDirection, outputTokenCount);
+        RecordTokenCount(operation, component, MagicLibraryTelemetry.InputTokenType, inputTokenCount, model);
+        RecordTokenCount(operation, component, MagicLibraryTelemetry.OutputTokenType, outputTokenCount, model);
+    }
+
+    // Sets gen_ai.* attributes on the current stage span for stages that bypass the OpenTelemetry
+    // chat-client middleware and so have no model-call span. Call it inside the TrackAsync delegate,
+    // where Activity.Current is the stage span. It does not touch metrics; pair it with RecordTokenUsage.
+    public static void SetModelUsage(string? model, long? inputTokenCount, long? outputTokenCount)
+    {
+        var activity = Activity.Current;
+        if (activity is null)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(model))
+        {
+            activity.SetTag(MagicLibraryTelemetry.RequestModelTag, model);
+        }
+
+        if (inputTokenCount is { } input && input >= 0)
+        {
+            activity.SetTag(MagicLibraryTelemetry.UsageInputTokensTag, input);
+        }
+
+        if (outputTokenCount is { } output && output >= 0)
+        {
+            activity.SetTag(MagicLibraryTelemetry.UsageOutputTokensTag, output);
+        }
     }
 
     private static void RecordTokenCount(
         string operation,
         string component,
-        string direction,
-        long? tokenCount)
+        string tokenType,
+        long? tokenCount,
+        string? model)
     {
         if (tokenCount is not { } count || count < 0)
         {
             return;
         }
 
-        MagicLibraryTelemetry.Tokens.Add(
-            count,
-            [
-                new KeyValuePair<string, object?>(MagicLibraryTelemetry.OperationTag, operation),
-                new KeyValuePair<string, object?>(MagicLibraryTelemetry.ComponentTag, component),
-                new KeyValuePair<string, object?>(MagicLibraryTelemetry.DirectionTag, direction)
-            ]);
+        var tags = new TagList
+        {
+            { MagicLibraryTelemetry.OperationTag, operation },
+            { MagicLibraryTelemetry.ComponentTag, component },
+            { MagicLibraryTelemetry.TokenTypeTag, tokenType }
+        };
+        if (!string.IsNullOrWhiteSpace(model))
+        {
+            tags.Add(MagicLibraryTelemetry.RequestModelTag, model);
+        }
+
+        MagicLibraryTelemetry.Tokens.Add(count, tags);
     }
 
     /// <summary>
     /// Tracks an AI stage that produces a result.
     /// </summary>
     public static async Task<T> TrackAsync<T>(
-        ILogger logger,
         string operation,
         string component,
         string stage,
-        string? model,
         CancellationToken cancellationToken,
         Func<Task<T>> work)
     {
-        ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(work);
 
-        using var telemetry = new StageScope(logger, operation, component, stage, model);
+        using var telemetry = new StageScope(operation, component, stage);
         try
         {
             var result = await work();
@@ -74,22 +107,18 @@ public static class AiStageTelemetry
     /// Tracks an AI stage that completes without producing a result.
     /// </summary>
     public static async Task TrackAsync(
-        ILogger logger,
         string operation,
         string component,
         string stage,
-        string? model,
         CancellationToken cancellationToken,
         Func<Task> work)
     {
         ArgumentNullException.ThrowIfNull(work);
 
         await TrackAsync(
-            logger,
             operation,
             component,
             stage,
-            model,
             cancellationToken,
             async () =>
             {
@@ -102,99 +131,38 @@ public static class AiStageTelemetry
     /// Tracks an AI stage for the lifetime of a streamed response, including enumeration and disposal.
     /// </summary>
     public static async IAsyncEnumerable<T> TrackAsync<T>(
-        ILogger logger,
         string operation,
         string component,
         string stage,
-        string? model,
         [EnumeratorCancellation] CancellationToken cancellationToken,
         Func<CancellationToken, IAsyncEnumerable<T>> work)
     {
-        ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(work);
 
-        using var telemetry = new StageScope(logger, operation, component, stage, model);
+        using var telemetry = new StageScope(operation, component, stage);
         IAsyncEnumerator<T>? enumerator = null;
-
         try
         {
-            IAsyncEnumerable<T> responseStream;
-            try
-            {
-                responseStream = work(cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                telemetry.Cancel();
-                throw;
-            }
-            catch (Exception exception)
-            {
-                telemetry.Fail(exception);
-                throw;
-            }
+            var responseEnumerator = await ObserveAsync(
+                telemetry,
+                cancellationToken,
+                () => ValueTask.FromResult(work(cancellationToken).GetAsyncEnumerator(cancellationToken)));
+            enumerator = responseEnumerator;
 
-            IAsyncEnumerator<T> responseEnumerator;
-            try
+            while (await ObserveAsync(telemetry, cancellationToken, () => responseEnumerator.MoveNextAsync()))
             {
-                responseEnumerator = responseStream.GetAsyncEnumerator(cancellationToken);
-                enumerator = responseEnumerator;
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                telemetry.Cancel();
-                throw;
-            }
-            catch (Exception exception)
-            {
-                telemetry.Fail(exception);
-                throw;
-            }
-
-            while (true)
-            {
-                bool hasUpdate;
-                try
-                {
-                    hasUpdate = await responseEnumerator.MoveNextAsync();
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    telemetry.Cancel();
-                    throw;
-                }
-                catch (Exception exception)
-                {
-                    telemetry.Fail(exception);
-                    throw;
-                }
-
-                if (!hasUpdate)
-                {
-                    break;
-                }
-
-                T update;
-                try
-                {
-                    update = responseEnumerator.Current;
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                {
-                    telemetry.Cancel();
-                    throw;
-                }
-                catch (Exception exception)
-                {
-                    telemetry.Fail(exception);
-                    throw;
-                }
-
-                yield return update;
+                yield return responseEnumerator.Current;
             }
 
             enumerator = null;
-            await DisposeEnumeratorAsync(responseEnumerator, cancellationToken, telemetry);
+            await ObserveAsync(
+                telemetry,
+                cancellationToken,
+                async () =>
+                {
+                    await responseEnumerator.DisposeAsync();
+                    return true;
+                });
             telemetry.Complete();
         }
         finally
@@ -202,24 +170,26 @@ public static class AiStageTelemetry
             if (enumerator is not null)
             {
                 var remainingEnumerator = enumerator;
-                await DisposeEnumeratorAsync(remainingEnumerator, cancellationToken, telemetry);
-            }
-
-            if (!telemetry.HasTerminalOutcome)
-            {
-                telemetry.Cancel();
+                await ObserveAsync(
+                    telemetry,
+                    cancellationToken,
+                    async () =>
+                    {
+                        await remainingEnumerator.DisposeAsync();
+                        return true;
+                    });
             }
         }
     }
 
-    private static async Task DisposeEnumeratorAsync<T>(
-        IAsyncEnumerator<T> enumerator,
+    private static async ValueTask<TResult> ObserveAsync<TResult>(
+        StageScope telemetry,
         CancellationToken cancellationToken,
-        StageScope telemetry)
+        Func<ValueTask<TResult>> action)
     {
         try
         {
-            await enumerator.DisposeAsync();
+            return await action();
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -235,53 +205,31 @@ public static class AiStageTelemetry
 
     private sealed class StageScope : IDisposable
     {
-        private readonly ILogger _logger;
         private readonly string _operation;
         private readonly string _component;
         private readonly string _stage;
-        private readonly string? _model;
         private readonly Activity? _activity;
-        private readonly KeyValuePair<string, object?>[] _stageTags;
         private readonly Stopwatch _stopwatch = Stopwatch.StartNew();
+        private string? _outcome;
+        private string? _errorType;
         private bool _disposed;
 
         public StageScope(
-            ILogger logger,
             string operation,
             string component,
-            string stage,
-            string? model)
+            string stage)
         {
-            _logger = logger;
             _operation = operation;
             _component = component;
             _stage = stage;
-            _model = model;
-            _stageTags =
-            [
-                new KeyValuePair<string, object?>(MagicLibraryTelemetry.OperationTag, operation),
-                new KeyValuePair<string, object?>(MagicLibraryTelemetry.ComponentTag, component),
-                new KeyValuePair<string, object?>(MagicLibraryTelemetry.StageTag, stage)
-            ];
 
             _activity = MagicLibraryTelemetry.ActivitySource.StartActivity(stage, ActivityKind.Internal);
             _activity?.SetTag(MagicLibraryTelemetry.OperationTag, operation);
             _activity?.SetTag(MagicLibraryTelemetry.ComponentTag, component);
             _activity?.SetTag(MagicLibraryTelemetry.StageTag, stage);
-            if (!string.IsNullOrWhiteSpace(model))
-            {
-                _activity?.SetTag("model", model);
-            }
-
-            logger.LogInformation(
-                "AI stage {Stage} started for {Operation} in component {Component} using model {Model}",
-                stage,
-                operation,
-                component,
-                model);
         }
 
-        public bool HasTerminalOutcome { get; private set; }
+        private bool HasTerminalOutcome => _outcome is not null;
 
         public void Complete()
         {
@@ -290,15 +238,9 @@ public static class AiStageTelemetry
                 return;
             }
 
-            HasTerminalOutcome = true;
-            _activity?.SetTag(MagicLibraryTelemetry.OutcomeTag, MagicLibraryTelemetry.CompletedOutcome);
+            _outcome = MagicLibraryTelemetry.CompletedOutcome;
+            _activity?.SetTag(MagicLibraryTelemetry.OutcomeTag, _outcome);
             _activity?.SetStatus(ActivityStatusCode.Ok);
-            _logger.LogInformation(
-                "AI stage {Stage} completed for {Operation} in component {Component} using model {Model}",
-                _stage,
-                _operation,
-                _component,
-                _model);
         }
 
         public void Cancel()
@@ -308,13 +250,8 @@ public static class AiStageTelemetry
                 return;
             }
 
-            HasTerminalOutcome = true;
-            _activity?.SetTag(MagicLibraryTelemetry.OutcomeTag, MagicLibraryTelemetry.CancelledOutcome);
-            _logger.LogInformation(
-                "AI stage {Stage} cancelled for {Operation} in component {Component}",
-                _stage,
-                _operation,
-                _component);
+            _outcome = MagicLibraryTelemetry.CancelledOutcome;
+            _activity?.SetTag(MagicLibraryTelemetry.OutcomeTag, _outcome);
         }
 
         public void Fail(Exception exception)
@@ -324,25 +261,14 @@ public static class AiStageTelemetry
                 return;
             }
 
-            HasTerminalOutcome = true;
-            var exceptionType = exception.GetType().Name;
-            MagicLibraryTelemetry.StageFailures.Add(1, _stageTags);
-            _activity?.SetTag(MagicLibraryTelemetry.OutcomeTag, MagicLibraryTelemetry.FailedOutcome);
-            _activity?.SetTag(MagicLibraryTelemetry.ErrorTypeTag, exceptionType);
-            _activity?.AddEvent(new ActivityEvent(
-                "exception",
-                tags: new ActivityTagsCollection
-                {
-                    { MagicLibraryTelemetry.ExceptionTypeTag, exceptionType }
-                }));
+            _outcome = MagicLibraryTelemetry.FailedOutcome;
+            var exceptionType = exception.GetType();
+            _errorType = exceptionType.FullName ?? exceptionType.Name;
+            _activity?.SetTag(MagicLibraryTelemetry.OutcomeTag, _outcome);
+            _activity?.SetTag(MagicLibraryTelemetry.ErrorTypeTag, _errorType);
+
+            MagicLibraryTelemetry.AddExceptionEvent(_activity, _errorType, exception);
             _activity?.SetStatus(ActivityStatusCode.Error);
-            _logger.LogError(
-                "AI stage {Stage} failed for {Operation} in component {Component} using model {Model} with exception type {ExceptionType}",
-                _stage,
-                _operation,
-                _component,
-                _model,
-                exceptionType);
         }
 
         public void Dispose()
@@ -353,10 +279,24 @@ public static class AiStageTelemetry
             }
 
             _disposed = true;
+            Cancel();
             _stopwatch.Stop();
+
+            var tags = new TagList
+            {
+                { MagicLibraryTelemetry.OperationTag, _operation },
+                { MagicLibraryTelemetry.ComponentTag, _component },
+                { MagicLibraryTelemetry.StageTag, _stage },
+                { MagicLibraryTelemetry.OutcomeTag, _outcome }
+            };
+            if (_errorType is not null)
+            {
+                tags.Add(MagicLibraryTelemetry.ErrorTypeTag, _errorType);
+            }
+
             try
             {
-                MagicLibraryTelemetry.StageDuration.Record(_stopwatch.Elapsed.TotalSeconds, _stageTags);
+                MagicLibraryTelemetry.StageDuration.Record(_stopwatch.Elapsed.TotalSeconds, tags);
             }
             finally
             {

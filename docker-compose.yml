@@ -20,7 +20,7 @@ services:
       Embedding__Model: "${EMBEDDING_MODEL:-nomic-embed-text:latest}"
       Embedding__Dimensions: "${EMBEDDING_DIMENSIONS:-768}"
       BookStorage__RootDirectory: /library
-      Telemetry__Otlp__Endpoint: http://otel-collector:4317
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
     volumes:
       - ./Library:/library:ro
     depends_on:
@@ -86,6 +86,7 @@ services:
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
+      - --enable-feature=created-timestamp-zero-ingestion
     volumes:
       - ./docker/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus

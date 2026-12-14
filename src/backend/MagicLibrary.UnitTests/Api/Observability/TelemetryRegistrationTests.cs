@@ -1,10 +1,15 @@
-using System.Reflection;
+using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using MagicLibrary.Api.Observability;
 using MagicLibrary.Application.Observability;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using OpenTelemetry.Logs;
+using OpenTelemetry;
+using OpenTelemetry.Exporter;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
+using OpenTelemetry.Trace;
 using Xunit;
 
 namespace MagicLibrary.UnitTests.Api.Observability;
@@ -12,121 +17,102 @@ namespace MagicLibrary.UnitTests.Api.Observability;
 public sealed class TelemetryRegistrationTests
 {
     [Fact]
-    public void HistogramBoundariesCoverLongRequestsAndBookCountResolution()
+    public void Registration_EnablesMagicLibraryAndMiddlewareActivitySources()
     {
-        Assert.Contains(1800d, MagicLibraryTelemetry.RequestDurationHistogramBoundariesSeconds);
-        Assert.Contains(900d, MagicLibraryTelemetry.StageDurationHistogramBoundariesSeconds);
-        Assert.Equal(
-            new double[] { 0, 1, 2, 3, 4, 5, 10, 20, 50 },
-            MagicLibraryTelemetry.BooksRetrievedHistogramBoundaries);
+        using var provider = CreateServices("http://localhost:4317", enabled: true).BuildServiceProvider();
+        using var tracerProvider = provider.GetRequiredService<TracerProvider>();
+        using var stageSource = new ActivitySource(MagicLibraryTelemetry.ActivitySourceName);
+        using var clientSource = new ActivitySource(MagicLibraryTelemetry.AiClientSourceName);
+
+        using var stageActivity = stageSource.StartActivity("test-stage");
+        using var clientActivity = clientSource.StartActivity("test-client");
+
+        Assert.NotNull(stageActivity);
+        Assert.NotNull(clientActivity);
     }
 
     [Fact]
-    public void OpenTelemetryRegistration_EndpointEnablesAllSignals()
+    public void Registration_ExportsToConfiguredEndpointWhenEnabled()
     {
-        var services = CreateServices("http://localhost:4317");
-        var servicesWithoutEndpoint = CreateServices(null);
-        using var provider = services.BuildServiceProvider();
-        using var providerWithoutEndpoint = servicesWithoutEndpoint.BuildServiceProvider();
-        var loggerOptions = provider
-            .GetRequiredService<IOptionsMonitor<OpenTelemetryLoggerOptions>>()
-            .CurrentValue;
-        var loggerOptionsWithoutEndpoint = providerWithoutEndpoint
-            .GetRequiredService<IOptionsMonitor<OpenTelemetryLoggerOptions>>()
-            .CurrentValue;
+        using var provider = CreateServices("http://localhost:4317", enabled: true).BuildServiceProvider();
 
-        Assert.Equal(
-            1,
-            GetProcessorFactoryCount(loggerOptions) -
-            GetProcessorFactoryCount(loggerOptionsWithoutEndpoint));
-        Assert.Equal(
-            1,
-            GetBuilderConfigurationCount(
-                services,
-                "OpenTelemetry.Metrics.IConfigureMeterProviderBuilder") -
-            GetBuilderConfigurationCount(
-                servicesWithoutEndpoint,
-                "OpenTelemetry.Metrics.IConfigureMeterProviderBuilder"));
-        Assert.Equal(
-            1,
-            GetBuilderConfigurationCount(
-                services,
-                "OpenTelemetry.Trace.IConfigureTracerProviderBuilder") -
-            GetBuilderConfigurationCount(
-                servicesWithoutEndpoint,
-                "OpenTelemetry.Trace.IConfigureTracerProviderBuilder"));
+        var exporterOptions = provider.GetRequiredService<IOptionsMonitor<OtlpExporterOptions>>().CurrentValue;
+
+        Assert.Equal(new Uri("http://localhost:4317"), exporterOptions.Endpoint);
     }
 
     [Fact]
-    public void OpenTelemetryRegistration_MissingEndpointDoesNotExport()
+    public void Registration_DisabledDoesNotRegisterOtlpExporter()
     {
-        var services = CreateServices(null);
+        using var provider = CreateServices("http://localhost:4317", enabled: false).BuildServiceProvider();
 
-        AssertNoExporterRegistrations(services);
+        Assert.Empty(provider.GetServices<IConfigureOptions<OtlpExporterOptions>>());
     }
 
     [Fact]
-    public void OpenTelemetryRegistration_DisabledOverridesConfiguredEndpoint()
+    public void Registration_AddsServiceVersionToResource()
     {
+        using var provider = CreateServices("http://localhost:4317", enabled: false).BuildServiceProvider();
+        using var tracerProvider = provider.GetRequiredService<TracerProvider>();
+        var expectedVersion = typeof(TelemetryRegistration).Assembly.GetName().Version?.ToString();
+
+        var resource = GetResource(tracerProvider);
+
+        Assert.Equal("MagicLibrary.Api", resource.Attributes.Single(attribute => attribute.Key == "service.name").Value);
+        Assert.Equal(expectedVersion, resource.Attributes.Single(attribute => attribute.Key == "service.version").Value);
+    }
+
+    [Fact]
+    public void Registration_RegistersMagicLibraryAndAiClientMeters()
+    {
+        var exportedNames = new List<string>();
         var services = CreateServices("http://localhost:4317", enabled: false);
+        services.ConfigureOpenTelemetryMeterProvider(meters => meters.AddReader(
+            new PeriodicExportingMetricReader(new NameCapturingMetricExporter(exportedNames))));
+        using var provider = services.BuildServiceProvider();
+        using var meterProvider = provider.GetRequiredService<MeterProvider>();
 
-        AssertNoExporterRegistrations(services);
+        MagicLibraryTelemetry.RequestDuration.Record(0.5);
+        using var aiClientMeter = new Meter(MagicLibraryTelemetry.AiClientSourceName);
+        aiClientMeter.CreateHistogram<long>("gen_ai.client.token.usage").Record(1);
+        meterProvider.ForceFlush();
+
+        Assert.Contains("magiclibrary.ai.request.duration", exportedNames);
+        Assert.Contains("gen_ai.client.token.usage", exportedNames);
     }
 
-    private static ServiceCollection CreateServices(string? endpoint, bool? enabled = null)
+    private sealed class NameCapturingMetricExporter(List<string> names) : BaseExporter<Metric>
     {
-        var settings = new Dictionary<string, string?>
+        public override ExportResult Export(in Batch<Metric> batch)
         {
-            ["Telemetry:Otlp:Endpoint"] = endpoint
-        };
-        if (enabled is { } exporterEnabled)
-        {
-            settings["Telemetry:Otlp:Enabled"] = exporterEnabled.ToString();
-        }
+            foreach (var metric in batch)
+            {
+                names.Add(metric.Name);
+            }
 
+            return ExportResult.Success;
+        }
+    }
+
+    private static Resource GetResource(object provider)
+    {
+        var resourceAccessor = provider.GetType()
+            .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            .First(method => method.ReturnType == typeof(Resource) && method.GetParameters().Length == 0);
+        return (Resource)resourceAccessor.Invoke(provider, null)!;
+    }
+
+    private static ServiceCollection CreateServices(string endpoint, bool enabled)
+    {
         var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(settings)
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint,
+                ["Telemetry:Otlp:Enabled"] = enabled.ToString()
+            })
             .Build();
         var services = new ServiceCollection();
         services.AddMagicLibraryTelemetry(configuration);
         return services;
     }
-
-    private static void AssertNoExporterRegistrations(ServiceCollection services)
-    {
-        using var provider = services.BuildServiceProvider();
-        var loggerOptions = provider
-            .GetRequiredService<IOptionsMonitor<OpenTelemetryLoggerOptions>>()
-            .CurrentValue;
-
-        Assert.Equal(0, GetProcessorFactoryCount(loggerOptions));
-        Assert.Equal(
-            8,
-            GetBuilderConfigurationCount(
-                services,
-                "OpenTelemetry.Metrics.IConfigureMeterProviderBuilder"));
-        Assert.Equal(
-            6,
-            GetBuilderConfigurationCount(
-                services,
-                "OpenTelemetry.Trace.IConfigureTracerProviderBuilder"));
-    }
-
-    private static int GetProcessorFactoryCount(OpenTelemetryLoggerOptions options)
-    {
-        var field = typeof(OpenTelemetryLoggerOptions).GetField(
-            "ProcessorFactories",
-            BindingFlags.Instance | BindingFlags.NonPublic);
-        Assert.NotNull(field);
-        var processorFactories = field.GetValue(options);
-        Assert.NotNull(processorFactories);
-
-        var count = processorFactories.GetType().GetProperty("Count")?.GetValue(processorFactories);
-        return Assert.IsType<int>(count);
-    }
-
-    private static int GetBuilderConfigurationCount(
-        ServiceCollection services,
-        string serviceTypeName) =>
-        services.Count(descriptor => descriptor.ServiceType.FullName == serviceTypeName);
 }

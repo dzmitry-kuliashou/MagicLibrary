@@ -2,10 +2,11 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using ErrorOr;
 using MagicLibrary.Core.Aggregates;
+using Microsoft.Extensions.Logging;
 
 namespace MagicLibrary.Application.Conversations;
 
-public abstract class StreamedAiConversation
+public abstract partial class StreamedAiConversation(ILogger logger)
 {
     private const string ThinkingEndMarker = "</think>";
 
@@ -131,6 +132,7 @@ public abstract class StreamedAiConversation
 
             if (generationError is not null)
             {
+                LogGenerationFailed(generationError);
                 var failureResult = await onFailed(generationError, CancellationToken.None);
                 aiAgentTerminalStatusPersisted = !failureResult.IsError;
                 var errorMessage = generationError.Message;
@@ -172,6 +174,11 @@ public abstract class StreamedAiConversation
 
             if (completionError is not null || successResult.IsError)
             {
+                if (completionError is not null)
+                {
+                    LogCompletionFailed(completionError);
+                }
+
                 var errorMessage = completionError?.Message ?? FormatErrors(successResult.Errors);
                 var failureResult = await onFailed(
                     completionError ?? new InvalidOperationException(errorMessage),
@@ -201,6 +208,12 @@ public abstract class StreamedAiConversation
             }
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Conversation response generation failed.")]
+    private partial void LogGenerationFailed(Exception exception);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Conversation response completion failed.")]
+    private partial void LogCompletionFailed(Exception exception);
 
     private static string FormatErrors(IEnumerable<Error> errors) =>
         string.Join(Environment.NewLine, errors.Select(error => error.Description));

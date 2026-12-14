@@ -1,5 +1,5 @@
 using MagicLibrary.Application.Observability;
-using OpenTelemetry.Logs;
+using OpenTelemetry;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
@@ -13,62 +13,45 @@ public static class TelemetryRegistration
         IConfiguration configuration)
     {
         var exportEnabled = configuration.GetValue("Telemetry:Otlp:Enabled", true);
-        var endpoint = configuration["Telemetry:Otlp:Endpoint"];
-        var otlpEndpoint = exportEnabled && !string.IsNullOrWhiteSpace(endpoint)
-            ? new Uri(endpoint, UriKind.Absolute)
-            : null;
+        var serviceVersion = typeof(TelemetryRegistration).Assembly.GetName().Version?.ToString() ?? "unknown";
 
-        services.AddLogging(logging => logging.AddOpenTelemetry(options =>
-        {
-            options.IncludeFormattedMessage = true;
-            options.IncludeScopes = true;
-            if (otlpEndpoint is not null)
+        var openTelemetry = services.AddOpenTelemetry()
+            .ConfigureResource(resource => resource.AddService("MagicLibrary.Api", serviceVersion: serviceVersion))
+            .WithLogging(
+                configureBuilder: _ => { },
+                configureOptions: options =>
+                {
+                    options.IncludeFormattedMessage = true;
+                    options.IncludeScopes = true;
+                })
+            .WithMetrics(metrics =>
             {
-                options.AddOtlpExporter(exporterOptions => exporterOptions.Endpoint = otlpEndpoint);
-            }
-        }));
-
-        var openTelemetry = services.AddOpenTelemetry();
-        openTelemetry.ConfigureResource(resource => resource.AddService("MagicLibrary.Api"));
-        openTelemetry.WithMetrics(metrics =>
-        {
-            metrics.AddAspNetCoreInstrumentation();
-            metrics.AddMeter(MagicLibraryTelemetry.MeterName);
-            metrics.AddView(
-                "magiclibrary.ai.request.duration",
-                new ExplicitBucketHistogramConfiguration
-                {
-                    Boundaries = MagicLibraryTelemetry.RequestDurationHistogramBoundariesSeconds.ToArray(),
-                });
-            metrics.AddView(
-                "magiclibrary.ai.stage.duration",
-                new ExplicitBucketHistogramConfiguration
-                {
-                    Boundaries = MagicLibraryTelemetry.StageDurationHistogramBoundariesSeconds.ToArray(),
-                });
-            metrics.AddView(
-                "magiclibrary.ai.books.retrieved",
-                new ExplicitBucketHistogramConfiguration
-                {
-                    Boundaries = MagicLibraryTelemetry.BooksRetrievedHistogramBoundaries.ToArray(),
-                });
-
-            if (otlpEndpoint is not null)
+                metrics.AddAspNetCoreInstrumentation();
+                metrics.AddRuntimeInstrumentation();
+                // UseOpenTelemetry(sourceName) names both the ActivitySource and the Meter of the AI client middleware.
+                metrics.AddMeter(MagicLibraryTelemetry.MeterName, MagicLibraryTelemetry.AiClientSourceName);
+            })
+            .WithTracing(tracing =>
             {
-                metrics.AddOtlpExporter(exporterOptions => exporterOptions.Endpoint = otlpEndpoint);
-            }
+                tracing.AddAspNetCoreInstrumentation();
+                tracing.AddHttpClientInstrumentation();
+                tracing.AddSource(MagicLibraryTelemetry.ActivitySourceName, MagicLibraryTelemetry.AiClientSourceName);
+            });
+
+        // Cumulative points all carry the process start as their start time, so a series first recorded minutes
+        // after startup has no zero baseline inside a rate() window. Delta points start at the previous export,
+        // and the Collector's delta_to_cumulative processor turns that into a per-series start time close to the
+        // first measurement. The short interval keeps that baseline within Grafana's minimum $__rate_interval.
+        services.Configure<MetricReaderOptions>(options =>
+        {
+            options.TemporalityPreference = MetricReaderTemporalityPreference.Delta;
+            options.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds = 15_000;
         });
 
-        openTelemetry.WithTracing(tracing =>
+        if (exportEnabled)
         {
-            tracing.AddAspNetCoreInstrumentation();
-            tracing.AddSource(MagicLibraryTelemetry.ActivitySourceName);
-
-            if (otlpEndpoint is not null)
-            {
-                tracing.AddOtlpExporter(exporterOptions => exporterOptions.Endpoint = otlpEndpoint);
-            }
-        });
+            openTelemetry.UseOtlpExporter();
+        }
 
         return services;
     }

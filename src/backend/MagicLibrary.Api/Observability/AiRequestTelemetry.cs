@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using MagicLibrary.Application.Observability;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace MagicLibrary.Api.Observability;
 
@@ -10,13 +11,11 @@ public enum AiRequestOperation
 
 public static class AiRequestTelemetry
 {
-    public const string RequestActivityName = "AI request";
-
     public static AiRequestTelemetryScope StartRequest(
-        ILogger logger,
+        HttpContext httpContext,
         AiRequestOperation operation)
     {
-        ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(httpContext);
 
         var operationName = operation switch
         {
@@ -24,39 +23,23 @@ public static class AiRequestTelemetry
             _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, null)
         };
 
-        return new AiRequestTelemetryScope(logger, operationName);
+        return new AiRequestTelemetryScope(httpContext, operationName);
     }
 }
 
 public sealed class AiRequestTelemetryScope : IDisposable
 {
-    private const string IncompleteOutcome = "incomplete";
-
-    private readonly Activity? _activity;
-    private readonly ILogger _logger;
+    private readonly Activity? _serverActivity;
     private readonly string _operation;
-    private readonly KeyValuePair<string, object?>[] _operationTags;
     private readonly Stopwatch _stopwatch = Stopwatch.StartNew();
     private string? _outcome;
     private string? _errorType;
     private bool _disposed;
 
-    internal AiRequestTelemetryScope(ILogger logger, string operation)
+    internal AiRequestTelemetryScope(HttpContext httpContext, string operation)
     {
-        _logger = logger;
         _operation = operation;
-        _operationTags =
-        [
-            new KeyValuePair<string, object?>(MagicLibraryTelemetry.OperationTag, operation)
-        ];
-
-        _activity = MagicLibraryTelemetry.ActivitySource.StartActivity(
-            AiRequestTelemetry.RequestActivityName,
-            ActivityKind.Internal,
-            parentContext: default);
-        _activity?.SetTag(MagicLibraryTelemetry.OperationTag, operation);
-        MagicLibraryTelemetry.Requests.Add(1, _operationTags);
-        logger.LogInformation("AI request started for {Operation}", operation);
+        _serverActivity = httpContext.Features.Get<IHttpActivityFeature>()?.Activity ?? Activity.Current;
     }
 
     public void Complete()
@@ -69,11 +52,18 @@ public sealed class AiRequestTelemetryScope : IDisposable
         }
     }
 
-    public void Fail(Type? exceptionType = null)
+    public void Fail(Exception? exception = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         _outcome = MagicLibraryTelemetry.FailedOutcome;
-        _errorType = exceptionType?.Name ?? "StreamError";
+        _errorType = exception is null
+            ? MagicLibraryTelemetry.StreamErrorType
+            : exception.GetType().FullName ?? exception.GetType().Name;
+
+        if (exception is not null)
+        {
+            MagicLibraryTelemetry.AddExceptionEvent(_serverActivity, _errorType, exception);
+        }
     }
 
     public void Cancel()
@@ -94,41 +84,34 @@ public sealed class AiRequestTelemetryScope : IDisposable
 
         _disposed = true;
         _stopwatch.Stop();
-        _outcome ??= IncompleteOutcome;
-        _activity?.SetTag(MagicLibraryTelemetry.OutcomeTag, _outcome);
-        MagicLibraryTelemetry.RequestDuration.Record(_stopwatch.Elapsed.TotalSeconds, _operationTags);
+        _outcome ??= MagicLibraryTelemetry.IncompleteOutcome;
 
-        try
+        var tags = new TagList
         {
-            switch (_outcome)
-            {
-                case MagicLibraryTelemetry.CompletedOutcome:
-                    MagicLibraryTelemetry.RequestsCompleted.Add(1, _operationTags);
-                    _activity?.SetStatus(ActivityStatusCode.Ok);
-                    _logger.LogInformation("AI request completed for {Operation}", _operation);
-                    break;
-                case MagicLibraryTelemetry.FailedOutcome:
-                    MagicLibraryTelemetry.RequestsFailed.Add(1, _operationTags);
-                    _activity?.SetTag(MagicLibraryTelemetry.ErrorTypeTag, _errorType);
-                    _activity?.SetStatus(ActivityStatusCode.Error);
-                    _logger.LogError(
-                        "AI request failed for {Operation} with error type {ErrorType}",
-                        _operation,
-                        _errorType);
-                    break;
-                case MagicLibraryTelemetry.CancelledOutcome:
-                    _logger.LogInformation("AI request cancelled by the client for {Operation}", _operation);
-                    break;
-                default:
-                    _logger.LogWarning(
-                        "AI request ended without a terminal event for {Operation}",
-                        _operation);
-                    break;
-            }
+            { MagicLibraryTelemetry.OperationTag, _operation },
+            { MagicLibraryTelemetry.OutcomeTag, _outcome }
+        };
+        if (_errorType is not null)
+        {
+            tags.Add(MagicLibraryTelemetry.ErrorTypeTag, _errorType);
         }
-        finally
+
+        MagicLibraryTelemetry.RequestDuration.Record(_stopwatch.Elapsed.TotalSeconds, tags);
+
+        if (_serverActivity is null)
         {
-            _activity?.Dispose();
+            return;
+        }
+
+        _serverActivity.SetTag(MagicLibraryTelemetry.OutcomeTag, _outcome);
+        if (_errorType is not null)
+        {
+            _serverActivity.SetTag(MagicLibraryTelemetry.ErrorTypeTag, _errorType);
+            _serverActivity.SetStatus(ActivityStatusCode.Error);
+        }
+        else if (_outcome == MagicLibraryTelemetry.CompletedOutcome)
+        {
+            _serverActivity.SetStatus(ActivityStatusCode.Ok);
         }
     }
 }

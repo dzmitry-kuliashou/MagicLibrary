@@ -4,7 +4,6 @@ using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.Observability;
 using MagicLibrary.Infrastructure.KeywordExtraction;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace MagicLibrary.Infrastructure.Chat;
@@ -12,8 +11,7 @@ namespace MagicLibrary.Infrastructure.Chat;
 public sealed class BookSearchTermExtractor(
     IChatClient chatClient,
     IOptions<KeywordExtractionOptions> options,
-    string? model,
-    ILogger<BookSearchTermExtractor> logger)
+    string? model)
     : IBookSearchTermExtractor
 {
     private static readonly JsonSerializerOptions SerializerOptions =
@@ -32,18 +30,17 @@ public sealed class BookSearchTermExtractor(
         ArgumentException.ThrowIfNullOrWhiteSpace(latestUserMessage);
 
         var (terms, usage) = await AiStageTelemetry.TrackAsync(
-            logger,
             MagicLibraryTelemetry.ChatOperation,
             MagicLibraryTelemetry.SearchTermExtractionComponent,
             MagicLibraryTelemetry.ExtractKeywordsStage,
-            model,
             cancellationToken,
             () => ExtractCoreAsync(latestUserMessage, cancellationToken));
         AiStageTelemetry.RecordTokenUsage(
             MagicLibraryTelemetry.ChatOperation,
             MagicLibraryTelemetry.SearchTermExtractionComponent,
             usage?.InputTokenCount,
-            usage?.OutputTokenCount);
+            usage?.OutputTokenCount,
+            model);
         return terms;
     }
 

@@ -4,7 +4,6 @@ using MagicLibrary.Application.Observability;
 using MagicLibrary.Application.KeywordExtraction;
 using MagicLibrary.Application.TextProcessing;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace MagicLibrary.Infrastructure.KeywordExtraction;
@@ -12,8 +11,7 @@ namespace MagicLibrary.Infrastructure.KeywordExtraction;
 public sealed class KeywordExtractor(
     IChatClient chatClient,
     IOptions<KeywordExtractionOptions> options,
-    string? model,
-    ILogger<KeywordExtractor> logger) : IKeywordExtractor
+    string? model) : IKeywordExtractor
 {
     public async Task<IReadOnlyList<string>> ExtractAsync(
         string text,
@@ -38,18 +36,17 @@ public sealed class KeywordExtractor(
         }
 
         var (keywords, usage) = await AiStageTelemetry.TrackAsync(
-            logger,
             MagicLibraryTelemetry.IndexingOperation,
             MagicLibraryTelemetry.KeywordExtractionComponent,
             MagicLibraryTelemetry.ExtractKeywordsStage,
-            model,
             cancellationToken,
             () => ExtractCoreAsync(text, maxResults, cancellationToken));
         AiStageTelemetry.RecordTokenUsage(
             MagicLibraryTelemetry.IndexingOperation,
             MagicLibraryTelemetry.KeywordExtractionComponent,
             usage?.InputTokenCount,
-            usage?.OutputTokenCount);
+            usage?.OutputTokenCount,
+            model);
         return keywords;
     }
 

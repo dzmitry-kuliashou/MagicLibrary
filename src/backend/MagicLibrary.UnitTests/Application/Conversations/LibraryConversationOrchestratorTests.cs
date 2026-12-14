@@ -9,6 +9,7 @@ using MagicLibrary.Application.Validators;
 using MagicLibrary.Core.Aggregates;
 using MagicLibrary.Core.ValueObjects;
 using MediatR;
+using Microsoft.Extensions.Logging;
 using Moq;
 using Xunit;
 
@@ -415,6 +416,8 @@ public sealed class LibraryConversationOrchestratorTests
             streamEvent => Assert.IsType<ChatStreamEvent.Status>(streamEvent),
             streamEvent => Assert.Equal(new ChatStreamEvent.Thinking(partialAnswer), streamEvent),
             streamEvent => Assert.Equal(new ChatStreamEvent.Error(failureMessage), streamEvent));
+        var loggedFailure = Assert.Single(fixture.Logger.Entries, entry => entry.Level == LogLevel.Error);
+        Assert.Equal(failureMessage, loggedFailure.Exception?.Message);
         fixture.Sender.Verify(
             service => service.Send(
                 It.IsAny<FailAssistantResponseCommand>(),
@@ -425,6 +428,74 @@ public sealed class LibraryConversationOrchestratorTests
                 It.IsAny<CompleteAssistantResponseCommand>(),
                 It.IsAny<CancellationToken>()),
             Times.Never);
+    }
+
+    [Fact]
+    public async Task StreamAsync_CompletionFailureLogsExceptionOnce()
+    {
+        const string question = "Question";
+        const string completionFailure = "Completion failed.";
+        var createdAt = new DateTimeOffset(2026, 6, 7, 8, 9, 10, TimeSpan.Zero);
+        var conversation = Conversation.Create(question, createdAt, "System instructions");
+        var fixture = CreateFixture();
+        fixture.ChatAgent.StreamFactory = (_, _) => GetAnswerDeltas();
+        fixture.Sender
+            .Setup(service => service.Send(
+                It.IsAny<CreateConversationCommand>(),
+                CancellationToken.None))
+            .ReturnsAsync((ErrorOr<Conversation>)conversation);
+        fixture.Sender
+            .Setup(service => service.Send(
+                It.IsAny<AddUserMessageCommand>(),
+                CancellationToken.None))
+            .Returns((AddUserMessageCommand command, CancellationToken _) =>
+            {
+                conversation.AddUserMessage(command.Content, createdAt.AddMinutes(1));
+                return Task.FromResult<ErrorOr<Conversation>>(conversation);
+            });
+        fixture.Sender
+            .Setup(service => service.Send(
+                It.IsAny<BeginAssistantResponseCommand>(),
+                CancellationToken.None))
+            .Returns((BeginAssistantResponseCommand _, CancellationToken _) =>
+            {
+                conversation.BeginAssistantResponse(createdAt.AddMinutes(2));
+                return Task.FromResult<ErrorOr<Conversation>>(conversation);
+            });
+        fixture.Sender
+            .Setup(service => service.Send(
+                It.IsAny<CompleteAssistantResponseCommand>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException(completionFailure));
+        fixture.Sender
+            .Setup(service => service.Send(
+                It.IsAny<FailAssistantResponseCommand>(),
+                CancellationToken.None))
+            .Returns((FailAssistantResponseCommand _, CancellationToken _) =>
+            {
+                conversation.FailAssistantResponse(createdAt.AddMinutes(3));
+                return Task.FromResult<ErrorOr<Conversation>>(conversation);
+            });
+
+        var result = await fixture.Orchestrator.StreamAsync(
+            new LibraryChatCommand(null, question),
+            CancellationToken.None);
+        Assert.False(result.IsError);
+        var events = new List<ChatStreamEvent>();
+        await foreach (var streamEvent in result.Value)
+        {
+            events.Add(streamEvent);
+        }
+
+        Assert.Contains(events, streamEvent => streamEvent == new ChatStreamEvent.Error(completionFailure));
+        var loggedFailure = Assert.Single(fixture.Logger.Entries, entry => entry.Level == LogLevel.Error);
+        Assert.Equal(completionFailure, loggedFailure.Exception?.Message);
+
+        static async IAsyncEnumerable<string> GetAnswerDeltas()
+        {
+            yield return "Answer";
+            await Task.Yield();
+        }
     }
 
     [Fact]
@@ -512,14 +583,40 @@ public sealed class LibraryConversationOrchestratorTests
             Orchestrator = new LibraryConversationOrchestrator(
                 new LibraryChatCommandValidator(),
                 Sender.Object,
-                ChatAgent);
+                ChatAgent,
+                Logger);
         }
 
         public Mock<ISender> Sender { get; } = new();
 
         public FakeLibraryChatAgent ChatAgent { get; } = new();
 
+        public RecordingLogger Logger { get; } = new();
+
         public LibraryConversationOrchestrator Orchestrator { get; }
+    }
+
+    private sealed class RecordingLogger : ILogger<LibraryConversationOrchestrator>
+    {
+        public List<(LogLevel Level, Exception? Exception)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull
+        {
+            return null;
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Entries.Add((logLevel, exception));
+        }
     }
 
     private sealed class FakeLibraryChatAgent : ILibraryChatAgent

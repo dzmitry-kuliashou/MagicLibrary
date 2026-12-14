@@ -106,7 +106,7 @@ public sealed class LibraryChatSearchTests
         using var cancellationSource = new CancellationTokenSource();
         var cancellationToken = cancellationSource.Token;
         _embeddingGenerator
-            .Setup(generator => generator.GenerateAsync(query, cancellationToken))
+            .Setup(generator => generator.GenerateAsync(query, MagicLibraryTelemetry.ChatOperation, cancellationToken))
             .ReturnsAsync(embedding);
         _sender
             .Setup(sender => sender.Send(
@@ -134,7 +134,7 @@ public sealed class LibraryChatSearchTests
         Assert.Equal(chunk.PageNumber, retrievedChunk.SourceReference.PageNumber);
         Assert.Equal(chunk.Id, retrievedChunk.SourceReference.ChunkId);
         _embeddingGenerator.Verify(
-            generator => generator.GenerateAsync(query, cancellationToken),
+            generator => generator.GenerateAsync(query, MagicLibraryTelemetry.ChatOperation, cancellationToken),
             Times.Once);
         _sender.Verify(
             sender => sender.Send(
@@ -186,7 +186,7 @@ public sealed class LibraryChatSearchTests
         });
         listener.Start();
         _embeddingGenerator
-            .Setup(generator => generator.GenerateAsync(query, CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync(query, MagicLibraryTelemetry.ChatOperation, CancellationToken.None))
             .ReturnsAsync(embedding);
         _sender
             .Setup(sender => sender.Send(
@@ -239,7 +239,7 @@ public sealed class LibraryChatSearchTests
         using var cancellationSource = new CancellationTokenSource();
         var cancellationToken = cancellationSource.Token;
         _embeddingGenerator
-            .Setup(generator => generator.GenerateAsync(query, cancellationToken))
+            .Setup(generator => generator.GenerateAsync(query, MagicLibraryTelemetry.ChatOperation, cancellationToken))
             .ReturnsAsync(embedding);
         _sender
             .Setup(sender => sender.Send(
@@ -286,7 +286,6 @@ public sealed class LibraryChatSearchTests
             _sender.Object,
             _embeddingGenerator.Object,
             Options.Create(new VectorSearchOptions { TopK = topK }),
-            _bookSearchTermExtractor.Object,
-            NullLogger<LibraryChatSearch>.Instance);
+            _bookSearchTermExtractor.Object);
     }
 }

@@ -39,8 +39,8 @@ public sealed class TokenUsageInstrumentationTests
         Assert.Equal(TokenUsageComponents.Length * 2, measurements.Count);
         foreach (var (operation, component) in TokenUsageComponents)
         {
-            AssertTokenMeasurement(measurements, operation, component, MagicLibraryTelemetry.InputDirection, 17);
-            AssertTokenMeasurement(measurements, operation, component, MagicLibraryTelemetry.OutputDirection, 5);
+            AssertTokenMeasurement(measurements, operation, component, MagicLibraryTelemetry.InputTokenType, 17);
+            AssertTokenMeasurement(measurements, operation, component, MagicLibraryTelemetry.OutputTokenType, 5);
         }
     }
 
@@ -50,6 +50,46 @@ public sealed class TokenUsageInstrumentationTests
         var measurements = await RecordProviderUsageAsync(null);
 
         Assert.Empty(measurements);
+    }
+
+    [Fact]
+    public async Task ReportedUsage_RecordsRequestModelOnTokenMetrics()
+    {
+        var measurements = await RecordProviderUsageAsync(CreateUsageDetails());
+
+        foreach (var component in new[]
+                 {
+                     MagicLibraryTelemetry.SystemOneClassifierComponent,
+                     MagicLibraryTelemetry.RagComponent
+                 })
+        {
+            Assert.Contains(
+                measurements,
+                measurement =>
+                    Equals(measurement.Tags[MagicLibraryTelemetry.ComponentTag], component) &&
+                    Equals(measurement.Tags[MagicLibraryTelemetry.RequestModelTag], "test-model"));
+        }
+    }
+
+    [Fact]
+    public async Task SystemOneStage_SetsRequestModelAndUsageOnStageSpan()
+    {
+        using var telemetry = new TelemetryListenerFixture();
+        var userMessage = Message.Create(
+            MessageRole.User,
+            "Find The Left Hand of Darkness by Ursula K. Le Guin.",
+            []);
+        using var httpClient = CreateSystemOneClient(CreateUsageDetails());
+        var evaluator = new UserMessageRelevanceEvaluator(httpClient, "test-model");
+
+        await evaluator.EvaluateAsync(userMessage, CancellationToken.None);
+
+        var stageActivity = Assert.Single(
+            telemetry.Activities,
+            activity => activity.OperationName == MagicLibraryTelemetry.ClassifyQueryStage);
+        Assert.Equal("test-model", stageActivity.GetTagItem(MagicLibraryTelemetry.RequestModelTag));
+        Assert.Equal(17L, stageActivity.GetTagItem(MagicLibraryTelemetry.UsageInputTokensTag));
+        Assert.Equal(5L, stageActivity.GetTagItem(MagicLibraryTelemetry.UsageOutputTokensTag));
     }
 
     private static async Task<IReadOnlyCollection<TelemetryMeasurement>> RecordProviderUsageAsync(
@@ -65,8 +105,7 @@ public sealed class TokenUsageInstrumentationTests
         {
             var evaluator = new UserMessageRelevanceEvaluator(
                 httpClient,
-                "test-model",
-                NullLogger<UserMessageRelevanceEvaluator>.Instance);
+                "test-model");
             await evaluator.EvaluateAsync(userMessage, CancellationToken.None);
         }
 
@@ -74,8 +113,7 @@ public sealed class TokenUsageInstrumentationTests
         {
             var selector = new ConversationContextSelector(
                 httpClient,
-                "test-model",
-                NullLogger<ConversationContextSelector>.Instance);
+                "test-model");
             await selector.SelectAsync([userMessage], CancellationToken.None);
         }
 
@@ -91,8 +129,7 @@ public sealed class TokenUsageInstrumentationTests
         var searchTermExtractor = new BookSearchTermExtractor(
             searchTermClient.Object,
             Options.Create(new KeywordExtractionOptions { MaxResults = 3 }),
-            "test-model",
-            NullLogger<BookSearchTermExtractor>.Instance);
+            "test-model");
         await searchTermExtractor.ExtractAsync(userMessage.Content, CancellationToken.None);
 
         var keywordClient = new Mock<IChatClient>();
@@ -109,8 +146,7 @@ public sealed class TokenUsageInstrumentationTests
                 MaxResults = 3,
                 MaxGeneratedTokens = 32
             }),
-            "test-model",
-            NullLogger<KeywordExtractor>.Instance);
+            "test-model");
         await keywordExtractor.ExtractAsync("Source text.", CancellationToken.None);
 
         var ragClient = new Mock<IChatClient>();
@@ -132,8 +168,7 @@ public sealed class TokenUsageInstrumentationTests
             Mock.Of<ILibraryChatSearch>(),
             Mock.Of<IConversationContextSelector>(),
             relevanceEvaluator.Object,
-            "test-model",
-            NullLogger<LibraryChatAgent>.Instance);
+            "test-model");
         await foreach (var _ in agent.StreamAsync([userMessage], null, CancellationToken.None))
         {
         }
@@ -147,14 +182,13 @@ public sealed class TokenUsageInstrumentationTests
             .ReturnsAsync(CreateEmbeddings([0.1f, 0.2f, 0.3f], usage));
         var embeddingGenerator = new EmbeddingGenerator(
             embeddingClient.Object,
-            Options.Create(new EmbeddingOptions { Dimensions = 3 }),
-            NullLogger<EmbeddingGenerator>.Instance);
+            Options.Create(new EmbeddingOptions { Dimensions = 3 }));
         using (var indexingActivity = new Activity("test-index-page").Start())
         {
             indexingActivity.SetTag(
                 MagicLibraryTelemetry.OperationTag,
                 MagicLibraryTelemetry.IndexingOperation);
-            await embeddingGenerator.GenerateAsync("Indexed text.", CancellationToken.None);
+            await embeddingGenerator.GenerateAsync("Indexed text.", MagicLibraryTelemetry.IndexingOperation, CancellationToken.None);
         }
 
         return GetTokenMeasurements(telemetry);
@@ -233,7 +267,7 @@ public sealed class TokenUsageInstrumentationTests
         IReadOnlyCollection<TelemetryMeasurement> measurements,
         string operation,
         string component,
-        string direction,
+        string tokenType,
         long expectedValue)
     {
         Assert.Contains(
@@ -247,8 +281,8 @@ public sealed class TokenUsageInstrumentationTests
                     measurement.Tags[MagicLibraryTelemetry.ComponentTag],
                     component) &&
                 Equals(
-                    measurement.Tags[MagicLibraryTelemetry.DirectionTag],
-                    direction));
+                    measurement.Tags[MagicLibraryTelemetry.TokenTypeTag],
+                    tokenType));
     }
 
     private static async IAsyncEnumerable<ChatResponseUpdate> GetUpdates(

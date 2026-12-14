@@ -8,6 +8,10 @@ receivers:
 
 processors:
   batch:
+  # The API exports delta metrics. Forget idle streams before the prometheus exporter's 5m metric_expiration,
+  # so the next measurement starts a fresh stream with a recent start (created) timestamp.
+  delta_to_cumulative:
+    max_stale: 4m
 
 exporters:
   otlp_http/loki:
@@ -32,6 +36,7 @@ service:
       receivers:
         - otlp
       processors:
+        - delta_to_cumulative
         - batch
       exporters:
         - prometheus

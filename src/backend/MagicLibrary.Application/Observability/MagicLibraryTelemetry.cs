@@ -8,18 +8,21 @@ public static class MagicLibraryTelemetry
     public const string ActivitySourceName = "MagicLibrary.AI";
     public const string MeterName = "MagicLibrary.AI";
 
-    public const string OperationTag = "operation";
-    public const string ComponentTag = "component";
-    public const string StageTag = "stage";
-    public const string OutcomeTag = "outcome";
-    public const string DirectionTag = "direction";
+    public const string AiClientSourceName = "MagicLibrary.AI.Client";
+
+    public const string OperationTag = "magiclibrary.operation";
+    public const string ComponentTag = "magiclibrary.component";
+    public const string StageTag = "magiclibrary.stage";
+    public const string OutcomeTag = "magiclibrary.outcome";
     public const string ErrorTypeTag = "error.type";
-    public const string ExceptionTypeTag = "exception.type";
+    public const string TokenTypeTag = "gen_ai.token.type";
+    public const string RequestModelTag = "gen_ai.request.model";
+    public const string UsageInputTokensTag = "gen_ai.usage.input_tokens";
+    public const string UsageOutputTokensTag = "gen_ai.usage.output_tokens";
 
     public const string ChatOperation = "chat";
     public const string IndexingOperation = "indexing";
-
-    public const string ApiComponent = "api";
+    
     public const string SystemOneClassifierComponent = "system_one_classifier";
     public const string ConversationContextComponent = "conversation_context";
     public const string SearchTermExtractionComponent = "search_term_extraction";
@@ -42,8 +45,15 @@ public static class MagicLibraryTelemetry
     public const string CompletedOutcome = "completed";
     public const string FailedOutcome = "failed";
     public const string CancelledOutcome = "cancelled";
-    public const string InputDirection = "input";
-    public const string OutputDirection = "output";
+    public const string IncompleteOutcome = "incomplete";
+    public const string InputTokenType = "input";
+    public const string OutputTokenType = "output";
+
+    public const string StreamErrorType = "StreamError";
+
+    public const string ExceptionEventName = "exception";
+    public const string ExceptionTypeTag = "exception.type";
+    public const string ExceptionStackTraceTag = "exception.stacktrace";
 
     private static readonly double[] RequestDurationBuckets =
     [
@@ -55,61 +65,58 @@ public static class MagicLibraryTelemetry
         0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 90, 120, 180, 300, 600, 900,
     ];
 
-    private static readonly double[] BooksRetrievedBuckets =
+    private static readonly long[] BooksRetrievedBuckets =
     [
         0, 1, 2, 3, 4, 5, 10, 20, 50,
     ];
-
-    public static IReadOnlyList<double> RequestDurationHistogramBoundariesSeconds { get; } =
-        Array.AsReadOnly(RequestDurationBuckets);
-
-    public static IReadOnlyList<double> StageDurationHistogramBoundariesSeconds { get; } =
-        Array.AsReadOnly(StageDurationBuckets);
-
-    public static IReadOnlyList<double> BooksRetrievedHistogramBoundaries { get; } =
-        Array.AsReadOnly(BooksRetrievedBuckets);
 
     public static readonly ActivitySource ActivitySource = new(ActivitySourceName);
 
     public static readonly Meter Meter = new(MeterName);
 
-    public static readonly Counter<long> Requests = Meter.CreateCounter<long>(
-        "magiclibrary.ai.requests",
-        "{request}",
-        "Total AI chat requests started.");
-
-    public static readonly Counter<long> RequestsCompleted = Meter.CreateCounter<long>(
-        "magiclibrary.ai.requests.completed",
-        "{request}",
-        "AI chat requests completed successfully.");
-
-    public static readonly Counter<long> RequestsFailed = Meter.CreateCounter<long>(
-        "magiclibrary.ai.requests.failed",
-        "{request}",
-        "AI chat requests that failed.");
-
-    public static readonly Counter<long> StageFailures = Meter.CreateCounter<long>(
-        "magiclibrary.ai.stage.failures",
-        "{failure}",
-        "AI stage failures.");
-
     public static readonly Histogram<double> RequestDuration = Meter.CreateHistogram<double>(
         "magiclibrary.ai.request.duration",
         "s",
-        "Duration of AI chat requests.");
+        "Duration of AI chat requests.",
+        tags: null,
+        advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = RequestDurationBuckets });
 
     public static readonly Histogram<double> StageDuration = Meter.CreateHistogram<double>(
         "magiclibrary.ai.stage.duration",
         "s",
-        "Duration of AI stages.");
+        "Duration of AI stages.",
+        tags: null,
+        advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = StageDurationBuckets });
 
     public static readonly Histogram<long> BooksRetrieved = Meter.CreateHistogram<long>(
         "magiclibrary.ai.books.retrieved",
         "{book}",
-        "Distinct books represented in semantic-search results.");
+        "Distinct books represented in semantic-search results.",
+        tags: null,
+        advice: new InstrumentAdvice<long> { HistogramBucketBoundaries = BooksRetrievedBuckets });
 
     internal static readonly Counter<long> Tokens = Meter.CreateCounter<long>(
         "magiclibrary.ai.tokens",
         "{token}",
         "Provider-reported AI input and output tokens.");
+
+    // Records the exception type and stack trace only; the message may carry user or document data.
+    public static void AddExceptionEvent(Activity? activity, string errorType, Exception exception)
+    {
+        if (activity is null)
+        {
+            return;
+        }
+
+        var tags = new ActivityTagsCollection
+        {
+            { ExceptionTypeTag, errorType }
+        };
+        if (exception.StackTrace is { } stackTrace)
+        {
+            tags.Add(ExceptionStackTraceTag, stackTrace);
+        }
+
+        activity.AddEvent(new ActivityEvent(ExceptionEventName, tags: tags));
+    }
 }

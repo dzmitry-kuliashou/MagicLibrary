@@ -1,6 +1,12 @@
 global:
   scrape_interval: 15s
   evaluation_interval: 15s
+  # Created timestamps are only exposed over protobuf; with created-timestamp-zero-ingestion they give each
+  # new series a zero sample, so rate()/increase() count the observation that created the series.
+  scrape_protocols:
+    - PrometheusProto
+    - OpenMetricsText1.0.0
+    - PrometheusText0.0.4
 
 scrape_configs:
   - job_name: magiclibrary-ai

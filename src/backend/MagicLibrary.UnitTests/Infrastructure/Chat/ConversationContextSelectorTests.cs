@@ -381,7 +381,7 @@ public sealed class ConversationContextSelectorTests
     }
 
     private static ConversationContextSelector CreateSelector(HttpClient httpClient) =>
-        new(httpClient, "tev1:4b", NullLogger<ConversationContextSelector>.Instance);
+        new(httpClient, "tev1:4b");
 
     private static HttpClient CreateHttpClient(
         string responseBody,

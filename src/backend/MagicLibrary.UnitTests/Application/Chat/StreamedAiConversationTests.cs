@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using ErrorOr;
 using MagicLibrary.Application.Conversations;
 using MagicLibrary.Core.Aggregates;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace MagicLibrary.UnitTests.Application.Chat;
@@ -192,6 +193,11 @@ public sealed class StreamedAiConversationTests
 
     private sealed class TestStreamedAiConversation : StreamedAiConversation
     {
+        public TestStreamedAiConversation()
+            : base(NullLogger.Instance)
+        {
+        }
+
         public IAsyncEnumerable<ChatStreamEvent> Run(
             Guid conversationId,
             IAsyncEnumerable<string> deltas,

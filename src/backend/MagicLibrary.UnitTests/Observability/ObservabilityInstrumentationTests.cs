@@ -16,8 +16,6 @@ using MagicLibrary.Infrastructure.Chat;
 using MediatR;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
 using Xunit;
@@ -27,7 +25,7 @@ namespace MagicLibrary.UnitTests.Observability;
 public sealed class ObservabilityInstrumentationTests
 {
     [Fact]
-    public async Task ChatRequest_Completed_RecordsCountsDurationAndChildActivity()
+    public async Task ChatRequest_Completed_RecordsOutcomeOnServerSpanAndDuration()
     {
         var conversationId = Guid.NewGuid();
         var orchestrator = new Mock<ILibraryConversationOrchestrator>();
@@ -37,12 +35,9 @@ public sealed class ObservabilityInstrumentationTests
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(ErrorOrFactory.From(GetEvents()));
         using var telemetry = new TelemetryListenerFixture();
-        using var parentActivity = new Activity("test-http-request").Start();
-        var parentSpanId = parentActivity.SpanId;
+        using var serverActivity = new Activity("test-http-request").Start();
         using var responseBody = new MemoryStream();
-        var controller = new LibraryChatController(
-            orchestrator.Object,
-            NullLogger<LibraryChatController>.Instance)
+        var controller = new LibraryChatController(orchestrator.Object)
         {
             ControllerContext = new ControllerContext
             {
@@ -54,33 +49,13 @@ public sealed class ObservabilityInstrumentationTests
         var result = await controller.Post(new LibraryChatRequest(conversationId, "Question"));
 
         Assert.IsType<EmptyResult>(result);
-        var requestActivity = Assert.Single(
-            telemetry.Activities,
-            activity =>
-                activity.OperationName == AiRequestTelemetry.RequestActivityName &&
-                activity.ParentSpanId == parentSpanId);
-        Assert.Equal(
-            MagicLibraryTelemetry.ChatOperation,
-            requestActivity.GetTagItem(MagicLibraryTelemetry.OperationTag));
         Assert.Equal(
             MagicLibraryTelemetry.CompletedOutcome,
-            requestActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
-        Assert.Contains(
-            telemetry.Measurements,
-            measurement =>
-                measurement.InstrumentName == MagicLibraryTelemetry.Requests.Name &&
-                measurement.Value.Equals(1L) &&
-                Equals(
-                    measurement.Tags[MagicLibraryTelemetry.OperationTag],
-                    MagicLibraryTelemetry.ChatOperation));
-        Assert.Contains(
-            telemetry.Measurements,
-            measurement =>
-                measurement.InstrumentName == MagicLibraryTelemetry.RequestsCompleted.Name &&
-                measurement.Value.Equals(1L) &&
-                Equals(
-                    measurement.Tags[MagicLibraryTelemetry.OperationTag],
-                    MagicLibraryTelemetry.ChatOperation));
+            serverActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
+        Assert.Equal(ActivityStatusCode.Ok, serverActivity.Status);
+        Assert.DoesNotContain(
+            telemetry.Activities,
+            activity => activity.ParentSpanId == serverActivity.SpanId);
         Assert.Contains(
             telemetry.Measurements,
             measurement =>
@@ -89,7 +64,10 @@ public sealed class ObservabilityInstrumentationTests
                 duration > 0 &&
                 Equals(
                     measurement.Tags[MagicLibraryTelemetry.OperationTag],
-                    MagicLibraryTelemetry.ChatOperation));
+                    MagicLibraryTelemetry.ChatOperation) &&
+                Equals(
+                    measurement.Tags[MagicLibraryTelemetry.OutcomeTag],
+                    MagicLibraryTelemetry.CompletedOutcome));
 
         async IAsyncEnumerable<ChatStreamEvent> GetEvents()
         {
@@ -100,7 +78,7 @@ public sealed class ObservabilityInstrumentationTests
     }
 
     [Fact]
-    public async Task ChatRequest_Failed_RecordsFailureAndErrorStatus()
+    public async Task ChatRequest_Failed_RecordsFailureOnServerSpanAndDuration()
     {
         using var telemetry = new TelemetryListenerFixture();
         var failureConversationId = Guid.NewGuid();
@@ -110,36 +88,33 @@ public sealed class ObservabilityInstrumentationTests
                 It.IsAny<LibraryChatCommand>(),
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(ErrorOrFactory.From(GetFailureEvents()));
-        ActivitySpanId failureParentSpanId;
-        using (var failureParentActivity = new Activity("test-http-request").Start())
-        {
-            failureParentSpanId = failureParentActivity.SpanId;
-            var failureController = CreateController(failureOrchestrator.Object, CancellationToken.None);
+        using var failureServerActivity = new Activity("test-http-request").Start();
+        var failureController = CreateController(failureOrchestrator.Object, CancellationToken.None);
 
-            var result = await failureController.Post(
-                new LibraryChatRequest(failureConversationId, "Question"));
+        var result = await failureController.Post(
+            new LibraryChatRequest(failureConversationId, "Question"));
 
-            Assert.IsType<EmptyResult>(result);
-        }
-
-        var failedActivity = Assert.Single(
-            telemetry.Activities,
-            activity => activity.ParentSpanId == failureParentSpanId);
-        Assert.Equal(ActivityStatusCode.Error, failedActivity.Status);
+        Assert.IsType<EmptyResult>(result);
+        Assert.Equal(ActivityStatusCode.Error, failureServerActivity.Status);
         Assert.Equal(
             MagicLibraryTelemetry.FailedOutcome,
-            failedActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
+            failureServerActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
         Assert.Equal(
-            "StreamError",
-            failedActivity.GetTagItem(MagicLibraryTelemetry.ErrorTypeTag));
+            MagicLibraryTelemetry.StreamErrorType,
+            failureServerActivity.GetTagItem(MagicLibraryTelemetry.ErrorTypeTag));
         Assert.Contains(
             telemetry.Measurements,
             measurement =>
-                measurement.InstrumentName == MagicLibraryTelemetry.RequestsFailed.Name &&
-                measurement.Value.Equals(1L) &&
+                measurement.InstrumentName == MagicLibraryTelemetry.RequestDuration.Name &&
                 Equals(
                     measurement.Tags[MagicLibraryTelemetry.OperationTag],
-                    MagicLibraryTelemetry.ChatOperation));
+                    MagicLibraryTelemetry.ChatOperation) &&
+                Equals(
+                    measurement.Tags[MagicLibraryTelemetry.OutcomeTag],
+                    MagicLibraryTelemetry.FailedOutcome) &&
+                Equals(
+                    measurement.Tags[MagicLibraryTelemetry.ErrorTypeTag],
+                    MagicLibraryTelemetry.StreamErrorType));
 
         using var cancellationSource = new CancellationTokenSource();
         cancellationSource.Cancel();
@@ -150,27 +125,28 @@ public sealed class ObservabilityInstrumentationTests
                 It.IsAny<LibraryChatCommand>(),
                 cancellationSource.Token))
             .ReturnsAsync(ErrorOrFactory.From(GetCancelledEvents()));
-        ActivitySpanId cancellationParentSpanId;
-        using (var cancellationParentActivity = new Activity("test-http-request").Start())
-        {
-            cancellationParentSpanId = cancellationParentActivity.SpanId;
-            var cancellationController = CreateController(
-                cancellationOrchestrator.Object,
-                cancellationSource.Token);
+        using var cancellationServerActivity = new Activity("test-http-request").Start();
+        var cancellationController = CreateController(
+            cancellationOrchestrator.Object,
+            cancellationSource.Token);
 
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(
-                async () => await cancellationController.Post(
-                    new LibraryChatRequest(cancellationConversationId, "Question")));
-        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            async () => await cancellationController.Post(
+                new LibraryChatRequest(cancellationConversationId, "Question")));
 
-        var cancelledActivity = Assert.Single(
-            telemetry.Activities,
-            activity => activity.ParentSpanId == cancellationParentSpanId);
         Assert.Equal(
             MagicLibraryTelemetry.CancelledOutcome,
-            cancelledActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
-        Assert.NotEqual(ActivityStatusCode.Error, cancelledActivity.Status);
-        Assert.Null(cancelledActivity.GetTagItem(MagicLibraryTelemetry.ErrorTypeTag));
+            cancellationServerActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
+        Assert.NotEqual(ActivityStatusCode.Error, cancellationServerActivity.Status);
+        Assert.Null(cancellationServerActivity.GetTagItem(MagicLibraryTelemetry.ErrorTypeTag));
+        Assert.Contains(
+            telemetry.Measurements,
+            measurement =>
+                measurement.InstrumentName == MagicLibraryTelemetry.RequestDuration.Name &&
+                Equals(
+                    measurement.Tags[MagicLibraryTelemetry.OutcomeTag],
+                    MagicLibraryTelemetry.CancelledOutcome) &&
+                !measurement.Tags.ContainsKey(MagicLibraryTelemetry.ErrorTypeTag));
 
         static LibraryChatController CreateController(
             ILibraryConversationOrchestrator orchestrator,
@@ -179,9 +155,7 @@ public sealed class ObservabilityInstrumentationTests
             var httpContext = new DefaultHttpContext();
             httpContext.RequestAborted = requestAborted;
             httpContext.Response.Body = Stream.Null;
-            return new LibraryChatController(
-                orchestrator,
-                NullLogger<LibraryChatController>.Instance)
+            return new LibraryChatController(orchestrator)
             {
                 ControllerContext = new ControllerContext
                 {
@@ -209,7 +183,29 @@ public sealed class ObservabilityInstrumentationTests
     }
 
     [Fact]
-    public async Task StageFailure_RecordsStageFailureAndSafeException()
+    public void RequestWithoutTerminalEvent_RecordsIncompleteOutcome()
+    {
+        using var telemetry = new TelemetryListenerFixture();
+        using var serverActivity = new Activity("test-http-request").Start();
+
+        using (AiRequestTelemetry.StartRequest(new DefaultHttpContext(), AiRequestOperation.Chat))
+        {
+        }
+
+        Assert.Equal(
+            MagicLibraryTelemetry.IncompleteOutcome,
+            serverActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
+        Assert.Contains(
+            telemetry.Measurements,
+            measurement =>
+                measurement.InstrumentName == MagicLibraryTelemetry.RequestDuration.Name &&
+                Equals(
+                    measurement.Tags[MagicLibraryTelemetry.OutcomeTag],
+                    MagicLibraryTelemetry.IncompleteOutcome));
+    }
+
+    [Fact]
+    public async Task StageFailure_RecordsFailedOutcomeAndSafeException()
     {
         const string exceptionMessage = "Provider details must not be recorded.";
         using var telemetry = new TelemetryListenerFixture();
@@ -218,11 +214,9 @@ public sealed class ObservabilityInstrumentationTests
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => AiStageTelemetry.TrackAsync(
-                NullLogger.Instance,
                 MagicLibraryTelemetry.IndexingOperation,
                 MagicLibraryTelemetry.KeywordExtractionComponent,
                 MagicLibraryTelemetry.ExtractKeywordsStage,
-                null,
                 CancellationToken.None,
                 () => Task.FromException(new InvalidOperationException(exceptionMessage))));
 
@@ -237,21 +231,24 @@ public sealed class ObservabilityInstrumentationTests
             MagicLibraryTelemetry.FailedOutcome,
             failedActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
         Assert.Equal(
-            nameof(InvalidOperationException),
+            typeof(InvalidOperationException).FullName,
             failedActivity.GetTagItem(MagicLibraryTelemetry.ErrorTypeTag));
         var exceptionEvent = Assert.Single(failedActivity.Events);
-        Assert.Equal("exception", exceptionEvent.Name);
+        Assert.Equal(MagicLibraryTelemetry.ExceptionEventName, exceptionEvent.Name);
         Assert.Equal(
-            nameof(InvalidOperationException),
-            exceptionEvent.Tags.Single().Value);
-        Assert.Equal(
-            MagicLibraryTelemetry.ExceptionTypeTag,
-            exceptionEvent.Tags.Single().Key);
+            typeof(InvalidOperationException).FullName,
+            exceptionEvent.Tags.Single(tag => tag.Key == MagicLibraryTelemetry.ExceptionTypeTag).Value);
+        Assert.DoesNotContain(exceptionEvent.Tags, tag => tag.Key == "exception.message");
         Assert.Contains(
             telemetry.Measurements,
             measurement =>
-                measurement.InstrumentName == MagicLibraryTelemetry.StageFailures.Name &&
-                measurement.Value.Equals(1L) &&
+                measurement.InstrumentName == MagicLibraryTelemetry.StageDuration.Name &&
+                Equals(
+                    measurement.Tags[MagicLibraryTelemetry.OutcomeTag],
+                    MagicLibraryTelemetry.FailedOutcome) &&
+                Equals(
+                    measurement.Tags[MagicLibraryTelemetry.ErrorTypeTag],
+                    typeof(InvalidOperationException).FullName) &&
                 Equals(
                     measurement.Tags[MagicLibraryTelemetry.OperationTag],
                     MagicLibraryTelemetry.IndexingOperation) &&
@@ -261,6 +258,52 @@ public sealed class ObservabilityInstrumentationTests
                 Equals(
                     measurement.Tags[MagicLibraryTelemetry.StageTag],
                     MagicLibraryTelemetry.ExtractKeywordsStage));
+    }
+
+    [Fact]
+    public async Task StageDuration_RecordsOutcomeAndErrorTypeOnlyOnFailure()
+    {
+        using var telemetry = new TelemetryListenerFixture();
+        using var cancellationSource = new CancellationTokenSource();
+        cancellationSource.Cancel();
+
+        await AiStageTelemetry.TrackAsync(
+            MagicLibraryTelemetry.ChatOperation,
+            MagicLibraryTelemetry.RagComponent,
+            MagicLibraryTelemetry.GenerateRagResponseStage,
+            CancellationToken.None,
+            () => Task.CompletedTask);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => AiStageTelemetry.TrackAsync(
+                MagicLibraryTelemetry.ChatOperation,
+                MagicLibraryTelemetry.RagComponent,
+                MagicLibraryTelemetry.GenerateRagResponseStage,
+                cancellationSource.Token,
+                () => Task.FromException(new OperationCanceledException(cancellationSource.Token))));
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => AiStageTelemetry.TrackAsync(
+                MagicLibraryTelemetry.ChatOperation,
+                MagicLibraryTelemetry.RagComponent,
+                MagicLibraryTelemetry.GenerateRagResponseStage,
+                CancellationToken.None,
+                () => Task.FromException(new InvalidOperationException("Private failure."))));
+
+        var stageMeasurements = telemetry.Measurements
+            .Where(measurement => measurement.InstrumentName == MagicLibraryTelemetry.StageDuration.Name)
+            .ToList();
+        Assert.Equal(3, stageMeasurements.Count);
+        var completed = Assert.Single(
+            stageMeasurements,
+            measurement => Equals(measurement.Tags[MagicLibraryTelemetry.OutcomeTag], MagicLibraryTelemetry.CompletedOutcome));
+        Assert.False(completed.Tags.ContainsKey(MagicLibraryTelemetry.ErrorTypeTag));
+        var cancelled = Assert.Single(
+            stageMeasurements,
+            measurement => Equals(measurement.Tags[MagicLibraryTelemetry.OutcomeTag], MagicLibraryTelemetry.CancelledOutcome));
+        Assert.False(cancelled.Tags.ContainsKey(MagicLibraryTelemetry.ErrorTypeTag));
+        var failed = Assert.Single(
+            stageMeasurements,
+            measurement => Equals(measurement.Tags[MagicLibraryTelemetry.OutcomeTag], MagicLibraryTelemetry.FailedOutcome));
+        Assert.Equal(typeof(InvalidOperationException).FullName, failed.Tags[MagicLibraryTelemetry.ErrorTypeTag]);
     }
 
     [Fact]
@@ -274,17 +317,14 @@ public sealed class ObservabilityInstrumentationTests
             Guid.NewGuid().ToString()
         };
         var workResult = string.Join(" ", sensitiveValues);
-        var logger = new RecordingLogger<LibraryChatController>();
         using var telemetry = new TelemetryListenerFixture();
 
-        using (var request = AiRequestTelemetry.StartRequest(logger, AiRequestOperation.Chat))
+        using (var request = AiRequestTelemetry.StartRequest(new DefaultHttpContext(), AiRequestOperation.Chat))
         {
             var result = await AiStageTelemetry.TrackAsync(
-                logger,
                 MagicLibraryTelemetry.ChatOperation,
                 MagicLibraryTelemetry.RagComponent,
                 MagicLibraryTelemetry.GenerateRagResponseStage,
-                "test-model",
                 CancellationToken.None,
                 () => Task.FromResult(workResult));
             Assert.Equal(workResult, result);
@@ -295,7 +335,9 @@ public sealed class ObservabilityInstrumentationTests
         {
             MagicLibraryTelemetry.OperationTag,
             MagicLibraryTelemetry.ComponentTag,
-            MagicLibraryTelemetry.StageTag
+            MagicLibraryTelemetry.StageTag,
+            MagicLibraryTelemetry.OutcomeTag,
+            MagicLibraryTelemetry.ErrorTypeTag
         };
         Assert.NotEmpty(telemetry.Measurements);
         Assert.All(
@@ -305,13 +347,6 @@ public sealed class ObservabilityInstrumentationTests
                 tag => Assert.Contains(tag, allowedMetricTags)));
         Assert.DoesNotContain(
             telemetry.Measurements.SelectMany(measurement => measurement.Tags.Values).OfType<string>(),
-            value => sensitiveValues.Any(
-                sensitiveValue => value.Contains(sensitiveValue, StringComparison.Ordinal)));
-        Assert.DoesNotContain(
-            logger.LogEntries
-                .SelectMany(entry => entry)
-                .Select(property => property.Value)
-                .OfType<string>(),
             value => sensitiveValues.Any(
                 sensitiveValue => value.Contains(sensitiveValue, StringComparison.Ordinal)));
     }
@@ -340,14 +375,13 @@ public sealed class ObservabilityInstrumentationTests
             .ReturnsAsync((ErrorOr<Book>)BookErrors.BookNotFound(bookId));
         var embeddingGenerator = new Mock<IEmbeddingGenerator>();
         embeddingGenerator
-            .Setup(generator => generator.GenerateAsync(query, CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync(query, MagicLibraryTelemetry.ChatOperation, CancellationToken.None))
             .ReturnsAsync(embedding);
         var search = new LibraryChatSearch(
             sender.Object,
             embeddingGenerator.Object,
             Options.Create(new VectorSearchOptions()),
-            new Mock<IBookSearchTermExtractor>().Object,
-            NullLogger<LibraryChatSearch>.Instance);
+            new Mock<IBookSearchTermExtractor>().Object);
         using var telemetry = new TelemetryListenerFixture();
 
         var result = await search.SearchChunksAsync(query, null, CancellationToken.None);
@@ -367,36 +401,5 @@ public sealed class ObservabilityInstrumentationTests
                 Equals(
                     measurement.Tags[MagicLibraryTelemetry.StageTag],
                     MagicLibraryTelemetry.SemanticSearchStage));
-    }
-
-    private sealed class RecordingLogger<T> : ILogger<T>
-    {
-        private readonly List<KeyValuePair<string, object?>[]> logEntries = [];
-
-        public IReadOnlyList<KeyValuePair<string, object?>[]> LogEntries => logEntries;
-
-        public IDisposable? BeginScope<TState>(TState state)
-            where TState : notnull
-        {
-            return null;
-        }
-
-        public bool IsEnabled(LogLevel logLevel)
-        {
-            return true;
-        }
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception? exception,
-            Func<TState, Exception?, string> formatter)
-        {
-            if (state is IEnumerable<KeyValuePair<string, object?>> properties)
-            {
-                logEntries.Add(properties.ToArray());
-            }
-        }
     }
 }

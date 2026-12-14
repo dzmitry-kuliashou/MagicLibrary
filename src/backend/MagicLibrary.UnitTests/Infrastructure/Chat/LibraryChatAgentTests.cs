@@ -57,12 +57,12 @@ public sealed class LibraryChatAgentTests
             MagicLibraryTelemetry.FailedOutcome,
             failedActivity.GetTagItem(MagicLibraryTelemetry.OutcomeTag));
         Assert.Equal(
-            nameof(InvalidOperationException),
+            typeof(InvalidOperationException).FullName,
             failedActivity.GetTagItem(MagicLibraryTelemetry.ErrorTypeTag));
         var exceptionEvent = Assert.Single(failedActivity.Events);
-        Assert.Equal("exception", exceptionEvent.Name);
+        Assert.Equal(MagicLibraryTelemetry.ExceptionEventName, exceptionEvent.Name);
         Assert.Equal(
-            nameof(InvalidOperationException),
+            typeof(InvalidOperationException).FullName,
             exceptionEvent.Tags.Single(tag => tag.Key == MagicLibraryTelemetry.ExceptionTypeTag).Value);
         Assert.DoesNotContain(exceptionEvent.Tags, tag => tag.Key == "exception.message");
     }
@@ -540,8 +540,7 @@ public sealed class LibraryChatAgentTests
         };
         var relevanceEvaluator = new UserMessageRelevanceEvaluator(
             evaluatorHttpClient,
-            "system-one-test",
-            NullLogger<UserMessageRelevanceEvaluator>.Instance);
+            "system-one-test");
         var (agent, _, _) = CreateAgent(
             selection,
             contextSelector: contextSelector,
@@ -847,8 +846,7 @@ public sealed class LibraryChatAgentTests
                 search.Object,
                 contextSelector.Object,
                 relevanceEvaluator,
-                "chat-test",
-                NullLogger<LibraryChatAgent>.Instance),
+                "chat-test"),
             search,
             client);
     }

@@ -5,7 +5,6 @@ using MagicLibrary.Application.Observability;
 using MagicLibrary.Application.Queries;
 using MagicLibrary.Core.ValueObjects;
 using MediatR;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace MagicLibrary.Infrastructure.Chat;
@@ -14,8 +13,7 @@ public sealed class LibraryChatSearch(
     ISender sender,
     IEmbeddingGenerator embeddingGenerator,
     IOptions<VectorSearchOptions> vectorSearchOptions,
-    IBookSearchTermExtractor bookSearchTermExtractor,
-    ILogger<LibraryChatSearch> logger)
+    IBookSearchTermExtractor bookSearchTermExtractor)
     : ILibraryChatSearch
 {
     public async Task<IReadOnlyList<Guid>> SearchBooksAsync(
@@ -36,11 +34,9 @@ public sealed class LibraryChatSearch(
             .ToArray();
 
         return await AiStageTelemetry.TrackAsync(
-            logger,
             MagicLibraryTelemetry.ChatOperation,
             MagicLibraryTelemetry.BookSearchComponent,
             MagicLibraryTelemetry.SearchBooksStage,
-            null,
             cancellationToken,
             async () =>
             {
@@ -59,7 +55,7 @@ public sealed class LibraryChatSearch(
             return [];
         }
 
-        var embedding = await embeddingGenerator.GenerateAsync(query, cancellationToken);
+        var embedding = await embeddingGenerator.GenerateAsync(query, MagicLibraryTelemetry.ChatOperation, cancellationToken);
         var stageTags = new[]
         {
             new KeyValuePair<string, object?>(
@@ -73,11 +69,9 @@ public sealed class LibraryChatSearch(
                 MagicLibraryTelemetry.SemanticSearchStage)
         };
         var chunks = await AiStageTelemetry.TrackAsync(
-            logger,
             MagicLibraryTelemetry.ChatOperation,
             MagicLibraryTelemetry.SemanticSearchComponent,
             MagicLibraryTelemetry.SemanticSearchStage,
-            null,
             cancellationToken,
             () => sender.Send(
                 new SearchDocumentChunksQuery(

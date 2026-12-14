@@ -1,11 +1,17 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using System.Text.Json;
 using MagicLibrary.Application.Chat;
+using MagicLibrary.Application.ConfigurationOptions;
+using MagicLibrary.Application.KeywordExtraction;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Core.ValueObjects;
 using MagicLibrary.Infrastructure;
+using MagicLibrary.Infrastructure.KeywordExtraction;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Xunit;
 
 namespace MagicLibrary.UnitTests.Infrastructure;
@@ -64,6 +70,58 @@ public sealed class DependencyInjectionTests
         Assert.Contains(expectedSetting, exception.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task KeywordChatClient_RecordsMaxOutputTokensOnSpanUnderStageWithoutContent()
+    {
+        const string sourceText = "Source text.";
+        var configuration = CreateConfiguration("system-one-model", "http://system-one.test:1234");
+        var services = new ServiceCollection();
+        services.AddInfrastructure(configuration);
+        services.AddHttpClient("OllamaChat")
+            .ConfigurePrimaryHttpMessageHandler(() => new StaticOllamaChatHandler());
+        using var serviceProvider = services.BuildServiceProvider();
+        var maxGeneratedTokens = serviceProvider
+            .GetRequiredService<IOptions<KeywordExtractionOptions>>()
+            .Value
+            .MaxGeneratedTokens;
+        var stoppedActivities = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source =>
+                source.Name is MagicLibraryTelemetry.ActivitySourceName or MagicLibraryTelemetry.AiClientSourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            SampleUsingParentId = (ref ActivityCreationOptions<string> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = activity => stoppedActivities.Add(activity)
+        };
+        ActivitySource.AddActivityListener(listener);
+        var keywordExtractor = serviceProvider.GetRequiredService<IKeywordExtractor>();
+
+        await keywordExtractor.ExtractAsync(sourceText, CancellationToken.None);
+
+        var stageActivity = Assert.Single(
+            stoppedActivities,
+            activity => activity.OperationName == MagicLibraryTelemetry.ExtractKeywordsStage);
+        var clientActivity = Assert.Single(
+            stoppedActivities,
+            activity =>
+                activity.Source.Name == MagicLibraryTelemetry.AiClientSourceName &&
+                activity.ParentSpanId == stageActivity.SpanId);
+        Assert.Equal(maxGeneratedTokens, clientActivity.GetTagItem("gen_ai.request.max_tokens"));
+        string[] sensitiveContentKeys =
+        [
+            "gen_ai.input.messages",
+            "gen_ai.output.messages",
+            "gen_ai.system_instructions",
+            "gen_ai.tool.definitions"
+        ];
+        Assert.DoesNotContain(
+            clientActivity.TagObjects,
+            tag => sensitiveContentKeys.Contains(tag.Key));
+        Assert.DoesNotContain(
+            clientActivity.TagObjects,
+            tag => tag.Value is string value && value.Contains(sourceText, StringComparison.Ordinal));
+    }
+
     private static IConfiguration CreateConfiguration(string? systemOneModel, string? systemOneBaseUrl) =>
         new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -105,6 +163,21 @@ public sealed class DependencyInjectionTests
         }
 
         return handler.Requests;
+    }
+
+    private sealed class StaticOllamaChatHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            const string responseBody =
+                """{"model":"qwen3:4b","message":{"role":"assistant","content":"{\"keywords\":[\"science fiction\"]}"},"done":true}""";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(responseBody, Encoding.UTF8, "application/json")
+            });
+        }
     }
 
     private sealed class CapturingOllamaHandler : HttpMessageHandler

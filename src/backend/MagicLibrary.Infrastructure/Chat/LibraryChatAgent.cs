@@ -4,7 +4,6 @@ using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.Observability;
 using MagicLibrary.Core.ValueObjects;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Logging;
 
 namespace MagicLibrary.Infrastructure.Chat;
 
@@ -13,8 +12,7 @@ public sealed class LibraryChatAgent(
     ILibraryChatSearch libraryChatSearch,
     IConversationContextSelector contextSelector,
     IUserMessageRelevanceEvaluator relevanceEvaluator,
-    string model,
-    ILogger<LibraryChatAgent> logger) : ILibraryChatAgent
+    string model) : ILibraryChatAgent
 {
     public async IAsyncEnumerable<LibraryChatAgentUpdate> StreamAsync(
         IReadOnlyList<Message> messages,
@@ -73,11 +71,9 @@ public sealed class LibraryChatAgent(
         try
         {
             await foreach (var update in AiStageTelemetry.TrackAsync(
-                               logger,
                                MagicLibraryTelemetry.ChatOperation,
                                MagicLibraryTelemetry.RagComponent,
                                MagicLibraryTelemetry.GenerateRagResponseStage,
-                               model,
                                cancellationToken,
                                token => chatClient.GetStreamingResponseAsync(
                                    BuildAnswerGenerationMessages(answerMessages, latestUserMessage, chunks),
@@ -101,7 +97,8 @@ public sealed class LibraryChatAgent(
                 MagicLibraryTelemetry.ChatOperation,
                 MagicLibraryTelemetry.RagComponent,
                 usage?.InputTokenCount,
-                usage?.OutputTokenCount);
+                usage?.OutputTokenCount,
+                model);
         }
 
         yield return new LibraryChatAgentUpdate(null, sourceReferences);

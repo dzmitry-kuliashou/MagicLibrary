@@ -4,6 +4,8 @@ using MagicLibrary.Application.Indexing;
 using MagicLibrary.Core.Aggregates;
 using MagicLibrary.Core.Repositories.Documents;
 using MediatR;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
 
@@ -36,7 +38,7 @@ public sealed class IndexingWorkerTests
             indexingJobReadRepository.Object,
             new IndexingScenarioFactory([]),
             TimeProvider.System,
-            sender.Object);
+            sender.Object, NullLogger<IndexingWorker>.Instance);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => worker.ProcessAsync(indexingJobId, CancellationToken.None));
@@ -76,7 +78,7 @@ public sealed class IndexingWorkerTests
             indexingJobReadRepository.Object,
             new IndexingScenarioFactory([scenario.Object]),
             TimeProvider.System,
-            sender.Object);
+            sender.Object, NullLogger<IndexingWorker>.Instance);
 
         await worker.ProcessAsync(indexingJob.Id, CancellationToken.None);
 
@@ -149,7 +151,7 @@ public sealed class IndexingWorkerTests
             indexingJobReadRepository.Object,
             new IndexingScenarioFactory([scenario.Object]),
             timeProvider,
-            sender.Object);
+            sender.Object, NullLogger<IndexingWorker>.Instance);
 
         await worker.ProcessAsync(indexingJob.Id, CancellationToken.None);
 
@@ -228,7 +230,7 @@ public sealed class IndexingWorkerTests
             indexingJobReadRepository.Object,
             new IndexingScenarioFactory([scenario.Object]),
             timeProvider,
-            sender.Object);
+            sender.Object, NullLogger<IndexingWorker>.Instance);
 
         await worker.ProcessAsync(indexingJob.Id, CancellationToken.None);
 
@@ -297,17 +299,21 @@ public sealed class IndexingWorkerTests
                 indexingJob.Fail(command.FailureMessage, command.CompletedAt);
                 return Task.FromResult<ErrorOr<IndexingJob>>(indexingJob);
             });
+        var logger = new RecordingLogger();
         var worker = new IndexingWorker(
             indexingJobReadRepository.Object,
             new IndexingScenarioFactory([scenario.Object]),
             timeProvider,
-            sender.Object);
+            sender.Object,
+            logger);
 
         await worker.ProcessAsync(indexingJob.Id, CancellationToken.None);
 
         Assert.Equal(IndexingJobStatus.Failed, indexingJob.Status);
         Assert.Equal(failureMessage, indexingJob.FailureMessage);
         Assert.Equal(timestamp, indexingJob.CompletedAt);
+        var loggedFailure = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Error);
+        Assert.Equal(failureMessage, loggedFailure.Exception?.Message);
         sender.Verify(
             service => service.Send(
                 It.Is<FailIndexingJobCommand>(command =>
@@ -327,6 +333,29 @@ public sealed class IndexingWorkerTests
         var indexingJob = IndexingJob.Create(null);
         indexingJob.Start(DateTimeOffset.UtcNow);
         return indexingJob;
+    }
+
+    private sealed class RecordingLogger : ILogger<IndexingWorker>
+    {
+        public List<(LogLevel Level, Exception? Exception)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state)
+            where TState : notnull
+        {
+            return null;
+        }
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Entries.Add((logLevel, exception));
+        }
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider

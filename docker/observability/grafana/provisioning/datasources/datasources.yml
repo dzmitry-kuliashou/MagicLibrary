@@ -8,6 +8,9 @@ datasources:
     isDefault: true
     editable: false
     uid: prometheus
+    jsonData:
+      # Must match the Prometheus scrape_interval so $__rate_interval spans enough samples.
+      timeInterval: 15s
   - name: Loki
     type: loki
     access: proxy

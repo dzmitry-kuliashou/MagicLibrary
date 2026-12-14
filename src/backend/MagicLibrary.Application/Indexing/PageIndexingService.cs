@@ -9,12 +9,14 @@ using Microsoft.Extensions.Options;
 
 namespace MagicLibrary.Application.Indexing;
 
-public sealed class PageIndexingService(
+public sealed partial class PageIndexingService(
     IOptions<TextChunkingOptions> textChunkingOptions,
     IEmbeddingGenerator embeddingGenerator,
     IKeywordExtractor keywordExtractor,
     ILogger<PageIndexingService> logger)
 {
+    private readonly ILogger _logger = logger;
+
     public async Task<PageIndexingResult> IndexPageAsync(
         PdfTextExtractionPage page,
         string? previousPageText,
@@ -25,11 +27,9 @@ public sealed class PageIndexingService(
         cancellationToken.ThrowIfCancellationRequested();
 
         return await AiStageTelemetry.TrackAsync(
-            logger,
             MagicLibraryTelemetry.IndexingOperation,
             MagicLibraryTelemetry.PageIndexingComponent,
             MagicLibraryTelemetry.IndexPageStage,
-            null,
             cancellationToken,
             async () =>
             {
@@ -51,6 +51,7 @@ public sealed class PageIndexingService(
                     {
                         var embedding = await embeddingGenerator.GenerateAsync(
                             chunkText,
+                            MagicLibraryTelemetry.IndexingOperation,
                             cancellationToken);
                         chunks.Add(new PageIndexingChunk(chunkText, embedding));
                     }
@@ -58,8 +59,8 @@ public sealed class PageIndexingService(
                         exception is not OperationCanceledException ||
                         !cancellationToken.IsCancellationRequested)
                     {
-                        logger.LogWarning(
-                            "AI stage {Stage} failed for {Operation} in component {Component} with exception type {ExceptionType}; continuing indexing.",
+                        LogEmbeddingStageFailed(
+                            exception,
                             MagicLibraryTelemetry.GenerateEmbeddingStage,
                             MagicLibraryTelemetry.IndexingOperation,
                             MagicLibraryTelemetry.EmbeddingComponent,
@@ -87,8 +88,8 @@ public sealed class PageIndexingService(
         catch (Exception exception)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            logger.LogWarning(
-                "AI stage {Stage} failed for {Operation} in component {Component} with exception type {ExceptionType}; continuing without page keywords.",
+            LogKeywordStageFailed(
+                exception,
                 MagicLibraryTelemetry.ExtractKeywordsStage,
                 MagicLibraryTelemetry.IndexingOperation,
                 MagicLibraryTelemetry.KeywordExtractionComponent,
@@ -96,6 +97,26 @@ public sealed class PageIndexingService(
             return [];
         }
     }
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "AI stage {Stage} failed for {Operation} in component {Component} with exception type {ExceptionType}; continuing indexing.")]
+    private partial void LogEmbeddingStageFailed(
+        Exception exception,
+        string stage,
+        string operation,
+        string component,
+        string exceptionType);
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "AI stage {Stage} failed for {Operation} in component {Component} with exception type {ExceptionType}; continuing without page keywords.")]
+    private partial void LogKeywordStageFailed(
+        Exception exception,
+        string stage,
+        string operation,
+        string component,
+        string exceptionType);
 }
 
 public sealed record PageIndexingChunk(

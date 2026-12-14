@@ -9,14 +9,16 @@ using MagicLibrary.Application.Validation;
 using MagicLibrary.Core.Aggregates;
 using MagicLibrary.Core.ValueObjects;
 using MediatR;
+using Microsoft.Extensions.Logging;
 
 namespace MagicLibrary.Application.Conversations;
 
 public sealed class LibraryConversationOrchestrator(
     IValidator<LibraryChatCommand> validator,
     ISender sender,
-    ILibraryChatAgent libraryChatAgent)
-    : StreamedAiConversation, ILibraryConversationOrchestrator
+    ILibraryChatAgent libraryChatAgent,
+    ILogger<LibraryConversationOrchestrator> logger)
+    : StreamedAiConversation(logger), ILibraryConversationOrchestrator
 {
     private const int ConversationNameMaximumLength = 50;
 

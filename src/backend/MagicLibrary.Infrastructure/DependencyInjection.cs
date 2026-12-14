@@ -1,6 +1,7 @@
 using MagicLibrary.Application.ConfigurationOptions;
 using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.KeywordExtraction;
+using MagicLibrary.Application.Observability;
 using MagicLibrary.Application.PdfProcessing;
 using MagicLibrary.Core.Repositories.Documents;
 using MagicLibrary.Core.Repositories.Vectors;
@@ -16,7 +17,6 @@ using Marten;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
 using OllamaSharp;
@@ -103,7 +103,12 @@ public static class DependencyInjection
             client.SelectedModel = serviceProvider
                 .GetRequiredService<IOptions<EmbeddingOptions>>()
                 .Value.Model;
-            return client;
+            AiEmbeddingGenerator generator = client;
+            return generator.AsBuilder()
+                .UseOpenTelemetry(
+                    sourceName: MagicLibraryTelemetry.AiClientSourceName,
+                    configure: telemetryGenerator => telemetryGenerator.EnableSensitiveData = false)
+                .Build();
         });
         services.AddTransient<ApplicationEmbeddingGenerator, EmbeddingGenerator>();
 
@@ -159,15 +164,13 @@ public static class DependencyInjection
                 serviceProvider
                     .GetRequiredService<IHttpClientFactory>()
                     .CreateClient("OllamaSystemOne"),
-                systemOneModel,
-                serviceProvider.GetRequiredService<ILogger<ConversationContextSelector>>()));
+                systemOneModel));
         services.AddTransient<IUserMessageRelevanceEvaluator>(serviceProvider =>
             new UserMessageRelevanceEvaluator(
                 serviceProvider
                     .GetRequiredService<IHttpClientFactory>()
                     .CreateClient("OllamaSystemOne"),
-                systemOneModel,
-                serviceProvider.GetRequiredService<ILogger<UserMessageRelevanceEvaluator>>()));
+                systemOneModel));
         services.AddTransient<IBookSearchTermExtractor>(serviceProvider =>
         {
             var options = serviceProvider.GetRequiredService<IOptions<LibraryChatOptions>>().Value;
@@ -178,8 +181,7 @@ public static class DependencyInjection
                     options.SearchTermExtraction,
                     BookSearchTermExtractor.ResponseFormat),
                 serviceProvider.GetRequiredService<IOptions<KeywordExtractionOptions>>(),
-                chatModel,
-                serviceProvider.GetRequiredService<ILogger<BookSearchTermExtractor>>());
+                chatModel);
         });
         services.AddScoped<ILibraryChatSearch, LibraryChatSearch>();
         services.AddTransient<ILibraryChatAgent>(serviceProvider =>
@@ -206,8 +208,7 @@ public static class DependencyInjection
             return new KeywordExtractor(
                 chatClient,
                 options,
-                chatModel,
-                serviceProvider.GetRequiredService<ILogger<KeywordExtractor>>());
+                chatModel);
         });
 
         services.AddMarten(options =>
@@ -249,7 +250,12 @@ public static class DependencyInjection
         };
         if (options is null && responseFormat is null)
         {
-            return client;
+            IChatClient rawClient = client;
+            return rawClient.AsBuilder()
+                .UseOpenTelemetry(
+                    sourceName: MagicLibraryTelemetry.AiClientSourceName,
+                    configure: telemetryClient => telemetryClient.EnableSensitiveData = false)
+                .Build();
         }
 
         IChatClient chatClient = client;
@@ -267,6 +273,9 @@ public static class DependencyInjection
                     chatOptions.ResponseFormat = responseFormat;
                 }
             })
+            .UseOpenTelemetry(
+                sourceName: MagicLibraryTelemetry.AiClientSourceName,
+                configure: telemetryClient => telemetryClient.EnableSensitiveData = false)
             .Build();
     }
 }

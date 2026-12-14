@@ -23,8 +23,7 @@ public sealed class UserMessageRelevanceEvaluatorTests
         return (
             new UserMessageRelevanceEvaluator(
                 httpClient,
-                "system-one-test",
-                NullLogger<UserMessageRelevanceEvaluator>.Instance),
+                "system-one-test"),
             handler,
             httpClient);
     }

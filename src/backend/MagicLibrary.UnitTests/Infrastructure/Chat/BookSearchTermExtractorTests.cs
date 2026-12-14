@@ -124,8 +124,7 @@ public sealed class BookSearchTermExtractorTests
         var extractor = new BookSearchTermExtractor(
             client.Object,
             Options.Create(new KeywordExtractionOptions { MaxResults = 2 }),
-            null,
-            NullLogger<BookSearchTermExtractor>.Instance);
+            null);
 
         var result = await extractor.ExtractAsync("Recommend a book.", CancellationToken.None);
 
@@ -188,6 +187,5 @@ public sealed class BookSearchTermExtractorTests
         new(
             chatClient,
             Options.Create(new KeywordExtractionOptions()),
-            null,
-            NullLogger<BookSearchTermExtractor>.Instance);
+            null);
 }

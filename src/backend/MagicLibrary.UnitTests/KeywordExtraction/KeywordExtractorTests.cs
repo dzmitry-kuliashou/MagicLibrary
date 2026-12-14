@@ -186,8 +186,7 @@ public sealed class KeywordExtractorTests
         return new KeywordExtractor(
             client.Object,
             options,
-            null,
-            NullLogger<KeywordExtractor>.Instance);
+            null);
     }
 
     private static ChatResponse CreateResponse(params string[] keywords) =>

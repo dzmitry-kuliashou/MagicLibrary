@@ -4,16 +4,20 @@ using MagicLibrary.Application.Errors;
 using MagicLibrary.Core.Aggregates;
 using MagicLibrary.Core.Repositories.Documents;
 using MediatR;
+using Microsoft.Extensions.Logging;
 
 namespace MagicLibrary.Application.Indexing;
 
-public sealed class IndexingWorker(
+public sealed partial class IndexingWorker(
     IIndexingJobReadRepository indexingJobReadRepository,
     IndexingScenarioFactory indexingScenarioFactory,
     TimeProvider timeProvider,
-    ISender sender)
+    ISender sender,
+    ILogger<IndexingWorker> logger)
 {
     public const string AnotherJobRunningMessage = "Another indexing job is already running.";
+
+    private readonly ILogger _logger = logger;
 
     public async Task ProcessAsync(
         Guid indexingJobId,
@@ -68,6 +72,7 @@ public sealed class IndexingWorker(
             exception is not OperationCanceledException ||
             !cancellationToken.IsCancellationRequested)
         {
+            LogScenarioFailed(exception);
             var failureMessage = string.IsNullOrWhiteSpace(exception.Message)
                 ? exception.GetType().Name
                 : exception.Message;
@@ -101,6 +106,9 @@ public sealed class IndexingWorker(
                 cancellationToken);
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Indexing scenario failed for an indexing job.")]
+    private partial void LogScenarioFailed(Exception exception);
 
     private async Task FailJobAsync(
         Guid indexingJobId,

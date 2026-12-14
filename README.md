@@ -118,21 +118,29 @@ The host API defaults to the local Collector's OTLP gRPC endpoint, `http://local
 dotnet run --project src/backend/MagicLibrary.Api/MagicLibrary.Api.csproj
 ```
 
-Set `Telemetry__Otlp__Endpoint` to override the endpoint for a host run. Set `Telemetry__Otlp__Enabled=false` to disable export even when an endpoint is configured.
+Set `OTEL_EXPORTER_OTLP_ENDPOINT` to override the endpoint for a host run. Set `Telemetry__Otlp__Enabled=false` to disable export even when an endpoint is configured. The exporter follows the standard OpenTelemetry `OTEL_*` settings, so `OTEL_EXPORTER_OTLP_PROTOCOL` selects gRPC or HTTP/protobuf.
 
 ### Telemetry coverage and data
 
-The API exports structured logs, traces, and metrics for AI chat and PDF indexing. Logs record AI request and stage starts and terminal outcomes (completion, failure, or cancellation); traces correlate the chat request with its AI stages. Failures include safe error-type information, not provider payloads.
+The API exports traces, metrics, and logs for AI chat and PDF indexing. Each chat request sets its outcome on the ASP.NET Core server span, and each AI stage is a span under it. Each model call made through the Microsoft.Extensions.AI client is a child span of its stage. Logs are written only where a failure is handled: conversation generation or completion failures, indexing worker failures, and page-indexing stage warnings. Each failure is logged once, with its exception.
 
 The main metrics are:
 
-- `magiclibrary.ai.requests`, `magiclibrary.ai.requests.completed`, and `magiclibrary.ai.requests.failed`: chat request counts.
-- `magiclibrary.ai.request.duration` and `magiclibrary.ai.stage.duration`: request and AI-stage durations in seconds. Stage metrics distinguish chat from indexing.
-- `magiclibrary.ai.stage.failures`: failed AI stages.
+- `magiclibrary.ai.request.duration` (seconds): one measurement per chat request. Its `_count` series gives request totals and success or failure by `magiclibrary.outcome`. Outcomes are `completed`, `failed`, `cancelled` and `incomplete` (no terminal event was seen).
+- `magiclibrary.ai.stage.duration` (seconds): one measurement per AI stage, with `magiclibrary.operation`, `magiclibrary.component`, `magiclibrary.stage` and `magiclibrary.outcome`.
 - `magiclibrary.ai.books.retrieved`: distinct books represented in semantic-search results, not the number of returned chunks.
-- `magiclibrary.ai.tokens`: provider-reported input and output token counts by AI component and operation.
+- `magiclibrary.ai.tokens`: provider-reported input and output tokens by `magiclibrary.operation`, `magiclibrary.component` and `gen_ai.token.type`.
+- `gen_ai.client.token.usage` and `gen_ai.client.operation.duration`: emitted by the Microsoft.Extensions.AI middleware for each wrapped chat or embedding call. Tokens carry `gen_ai.token.type` and `gen_ai.request.model`.
 
-Token metrics are recorded only when the provider supplies valid usage counts. Missing counts are omitted, never estimated. AI telemetry does not record prompts, generated answers, or document text. Metric labels and application log properties use fixed categories such as operation, component, stage, and token direction; they do not contain user, request, book, or document identifiers.
+Attributes use fixed categories only. `error.type` is the full exception type name and appears only on failed outcomes. The exception event records the type and stack trace, not the exception message.
+
+There are two token views, and they cover different calls. `magiclibrary.ai.tokens` covers every AI stage, including the System One classifiers that call Ollama directly over HTTP, so use it for per-component totals. `gen_ai.client.token.usage` covers only calls made through the wrapped clients, so use it for per-model totals.
+
+Token metrics are recorded only when the provider supplies valid usage counts. Missing counts are omitted, never estimated. AI telemetry does not record prompts, generated answers, or document text, and the middleware runs with sensitive content capture disabled. Metric labels never contain user, request, book, or document identifiers.
+
+The API exports metrics with delta temporality every 15 seconds, and the Collector's `delta_to_cumulative` processor converts them to cumulative series for Prometheus. Each new series therefore gets a start time close to its first measurement. Prometheus scrapes with the `created-timestamp-zero-ingestion` feature, which adds a zero sample at that start time, so `rate()` and `increase()` also count the observation that created the series. A series idle for 4 minutes is dropped and starts again from zero.
+
+In Prometheus the names are derived from the OpenTelemetry names: dots become underscores, a `s` unit becomes `_seconds`, and counters gain `_total` (for example `magiclibrary_ai_tokens_total`). These names have not been checked against a running stack.
 
 For an API running in Compose, start the observability stack, then run the API with its configured Collector endpoint:
 

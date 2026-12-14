@@ -11,8 +11,7 @@ namespace MagicLibrary.Api.Controllers;
 [ApiController]
 [Route("librarychat")]
 public sealed class LibraryChatController(
-    ILibraryConversationOrchestrator conversationOrchestrator,
-    ILogger<LibraryChatController> logger) : ControllerBase
+    ILibraryConversationOrchestrator conversationOrchestrator) : ControllerBase
 {
     [HttpPost]
     public async Task<IActionResult> Post([FromBody] LibraryChatRequest request)
@@ -27,7 +26,7 @@ public sealed class LibraryChatController(
         }
 
         Response.ContentType = "text/event-stream";
-        using var telemetry = AiRequestTelemetry.StartRequest(logger, AiRequestOperation.Chat);
+        using var telemetry = AiRequestTelemetry.StartRequest(HttpContext, AiRequestOperation.Chat);
         try
         {
             await foreach (var streamEvent in streamResult.Value)
@@ -68,7 +67,7 @@ public sealed class LibraryChatController(
             }
             else
             {
-                telemetry.Fail(exception.GetType());
+                telemetry.Fail(exception);
             }
 
             throw;

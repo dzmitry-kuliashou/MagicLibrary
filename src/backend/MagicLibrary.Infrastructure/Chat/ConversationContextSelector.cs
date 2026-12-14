@@ -1,14 +1,12 @@
 using MagicLibrary.Application.Chat;
 using MagicLibrary.Application.Observability;
 using MagicLibrary.Core.ValueObjects;
-using Microsoft.Extensions.Logging;
 
 namespace MagicLibrary.Infrastructure.Chat;
 
 public sealed class ConversationContextSelector(
     HttpClient httpClient,
-    string model,
-    ILogger<ConversationContextSelector> logger)
+    string model)
     : SystemOneClassifierBase(httpClient, model), IConversationContextSelector
 {
     private const double RelevantMessageProbabilityThreshold = 0.5;
@@ -22,18 +20,23 @@ public sealed class ConversationContextSelector(
         ArgumentNullException.ThrowIfNull(messages);
 
         var (selection, usage) = await AiStageTelemetry.TrackAsync(
-            logger,
             MagicLibraryTelemetry.ChatOperation,
             MagicLibraryTelemetry.ConversationContextComponent,
             MagicLibraryTelemetry.SelectConversationContextStage,
-            ModelName,
             cancellationToken,
-            () => SelectCoreAsync(messages, cancellationToken));
+            async () =>
+            {
+                var result = await SelectCoreAsync(messages, cancellationToken);
+                // Span attributes only; the token metric is recorded after the stage completes.
+                AiStageTelemetry.SetModelUsage(ModelName, result.Usage?.InputTokens, result.Usage?.OutputTokens);
+                return result;
+            });
         AiStageTelemetry.RecordTokenUsage(
             MagicLibraryTelemetry.ChatOperation,
             MagicLibraryTelemetry.ConversationContextComponent,
             usage?.InputTokens,
-            usage?.OutputTokens);
+            usage?.OutputTokens,
+            ModelName);
         return selection;
     }
 

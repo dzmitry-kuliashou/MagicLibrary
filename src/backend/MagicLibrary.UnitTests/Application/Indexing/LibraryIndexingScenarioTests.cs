@@ -1,3 +1,4 @@
+using MagicLibrary.Application.Observability;
 using ErrorOr;
 using MagicLibrary.Application.Commands;
 using MagicLibrary.Application.ConfigurationOptions;
@@ -470,11 +471,11 @@ public sealed class LibraryIndexingScenarioTests
             },
             embeddingGeneratorMock: embeddingGenerator);
         embeddingGenerator
-            .Setup(generator => generator.GenerateAsync("abcd", CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync("abcd", MagicLibraryTelemetry.IndexingOperation, CancellationToken.None))
             .Returns(Task.FromException<IReadOnlyList<float>>(
                 new InvalidOperationException("first chunk failed")));
         embeddingGenerator
-            .Setup(generator => generator.GenerateAsync("ij", CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync("ij", MagicLibraryTelemetry.IndexingOperation, CancellationToken.None))
             .Returns(Task.FromException<IReadOnlyList<float>>(
                 new InvalidOperationException("last chunk failed")));
 
@@ -858,6 +859,7 @@ public sealed class LibraryIndexingScenarioTests
         embeddingGenerator
             .Setup(generator => generator.GenerateAsync(
                 It.IsAny<string>(),
+                MagicLibraryTelemetry.IndexingOperation,
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync((IReadOnlyList<float>)[1f, 2f]);
         var keywordExtractor = new Mock<IKeywordExtractor>();
@@ -957,8 +959,8 @@ public sealed class LibraryIndexingScenarioTests
             },
             embeddingGeneratorMock: embeddingGenerator);
         embeddingGenerator
-            .Setup(generator => generator.GenerateAsync("abcd", cancellationTokenSource.Token))
-            .Returns((string _, CancellationToken token) =>
+            .Setup(generator => generator.GenerateAsync("abcd", MagicLibraryTelemetry.IndexingOperation, cancellationTokenSource.Token))
+            .Returns((string _, string _, CancellationToken token) =>
             {
                 cancellationTokenSource.Cancel();
                 return Task.FromCanceled<IReadOnlyList<float>>(token);
@@ -971,10 +973,10 @@ public sealed class LibraryIndexingScenarioTests
 
         Assert.Equal(BookIndexingStatus.InProgress, book.IndexingStatus);
         embeddingGenerator.Verify(
-            generator => generator.GenerateAsync("abcd", cancellationTokenSource.Token),
+            generator => generator.GenerateAsync("abcd", MagicLibraryTelemetry.IndexingOperation, cancellationTokenSource.Token),
             Times.Once);
         embeddingGenerator.Verify(
-            generator => generator.GenerateAsync("efgh", cancellationTokenSource.Token),
+            generator => generator.GenerateAsync("efgh", MagicLibraryTelemetry.IndexingOperation, cancellationTokenSource.Token),
             Times.Never);
         sender.Verify(
             service => service.Send(
@@ -1003,8 +1005,9 @@ public sealed class LibraryIndexingScenarioTests
         embeddingGenerator
             .Setup(generator => generator.GenerateAsync(
                 It.IsAny<string>(),
+                MagicLibraryTelemetry.IndexingOperation,
                 It.IsAny<CancellationToken>()))
-            .Returns((string text, CancellationToken _) =>
+            .Returns((string text, string _, CancellationToken _) =>
                 text == failingEmbeddingText
                     ? Task.FromException<IReadOnlyList<float>>(
                         new InvalidOperationException("embedding failed"))

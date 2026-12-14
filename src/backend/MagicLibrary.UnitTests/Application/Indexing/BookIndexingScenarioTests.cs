@@ -1,3 +1,4 @@
+using MagicLibrary.Application.Observability;
 using ErrorOr;
 using MagicLibrary.Application.Commands;
 using MagicLibrary.Application.ConfigurationOptions;
@@ -120,8 +121,8 @@ public sealed class BookIndexingScenarioTests
                 "Title",
                 "Author"));
         fixture.EmbeddingGenerator
-            .Setup(generator => generator.GenerateAsync("abcd", cancellationTokenSource.Token))
-            .Returns((string _, CancellationToken token) =>
+            .Setup(generator => generator.GenerateAsync("abcd", MagicLibraryTelemetry.IndexingOperation, cancellationTokenSource.Token))
+            .Returns((string _, string _, CancellationToken token) =>
             {
                 cancellationTokenSource.Cancel();
                 return Task.FromCanceled<IReadOnlyList<float>>(token);
@@ -139,10 +140,10 @@ public sealed class BookIndexingScenarioTests
 
         Assert.Equal(BookIndexingStatus.InProgress, book.IndexingStatus);
         fixture.EmbeddingGenerator.Verify(
-            generator => generator.GenerateAsync("abcd", cancellationTokenSource.Token),
+            generator => generator.GenerateAsync("abcd", MagicLibraryTelemetry.IndexingOperation, cancellationTokenSource.Token),
             Times.Once);
         fixture.EmbeddingGenerator.Verify(
-            generator => generator.GenerateAsync("efgh", cancellationTokenSource.Token),
+            generator => generator.GenerateAsync("efgh", MagicLibraryTelemetry.IndexingOperation, cancellationTokenSource.Token),
             Times.Never);
         fixture.Sender.Verify(
             sender => sender.Send(
@@ -257,10 +258,10 @@ public sealed class BookIndexingScenarioTests
             new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
         fixture.ConfigureSuccessfulCommands(book);
         fixture.EmbeddingGenerator
-            .Setup(generator => generator.GenerateAsync(firstPageText, CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync(firstPageText, MagicLibraryTelemetry.IndexingOperation, CancellationToken.None))
             .ReturnsAsync((IReadOnlyList<float>)[1f, 2f]);
         fixture.EmbeddingGenerator
-            .Setup(generator => generator.GenerateAsync(lastPageText, CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync(lastPageText, MagicLibraryTelemetry.IndexingOperation, CancellationToken.None))
             .ReturnsAsync((IReadOnlyList<float>)[3f, 4f]);
         fixture.KeywordExtractor
             .Setup(extractor => extractor.ExtractAsync(firstPageText, CancellationToken.None))
@@ -306,15 +307,15 @@ public sealed class BookIndexingScenarioTests
                 Assert.Equal(new[] { 3f, 4f }, chunk.Embedding);
             });
         fixture.EmbeddingGenerator.Verify(
-            generator => generator.GenerateAsync(firstPageText, CancellationToken.None),
+            generator => generator.GenerateAsync(firstPageText, MagicLibraryTelemetry.IndexingOperation, CancellationToken.None),
             Times.Once);
         fixture.EmbeddingGenerator.Verify(
-            generator => generator.GenerateAsync(lastPageText, CancellationToken.None),
+            generator => generator.GenerateAsync(lastPageText, MagicLibraryTelemetry.IndexingOperation, CancellationToken.None),
             Times.Once);
         fixture.EmbeddingGenerator.Verify(
             generator => generator.GenerateAsync(
                 It.Is<string>(text => string.IsNullOrWhiteSpace(text)),
-                CancellationToken.None),
+                MagicLibraryTelemetry.IndexingOperation, CancellationToken.None),
             Times.Never);
         fixture.KeywordExtractor.Verify(
             extractor => extractor.ExtractAsync(firstPageText, CancellationToken.None),
@@ -473,6 +474,7 @@ public sealed class BookIndexingScenarioTests
         fixture.EmbeddingGenerator.Verify(
             generator => generator.GenerateAsync(
                 It.IsAny<string>(),
+                MagicLibraryTelemetry.IndexingOperation,
                 It.IsAny<CancellationToken>()),
             Times.Never);
         fixture.KeywordExtractor.Verify(
@@ -524,7 +526,7 @@ public sealed class BookIndexingScenarioTests
         book.AddKeywords(["old-keyword"]);
         fixture.ConfigureSuccessfulCommands(book);
         fixture.EmbeddingGenerator
-            .Setup(generator => generator.GenerateAsync(failingPage, CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync(failingPage, MagicLibraryTelemetry.IndexingOperation, CancellationToken.None))
             .Returns(Task.FromException<IReadOnlyList<float>>(
                 new InvalidOperationException("embedding failed")));
         var scenario = fixture.CreateScenario();
@@ -599,7 +601,7 @@ public sealed class BookIndexingScenarioTests
             new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
         fixture.ConfigureSuccessfulCommands(book);
         fixture.EmbeddingGenerator
-            .Setup(generator => generator.GenerateAsync(failingPage, CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync(failingPage, MagicLibraryTelemetry.IndexingOperation, CancellationToken.None))
             .Returns(Task.FromException<IReadOnlyList<float>>(
                 new InvalidOperationException("embedding failed")));
         ReplaceDocumentChunksCommand? replacedChunks = null;
@@ -681,11 +683,11 @@ public sealed class BookIndexingScenarioTests
             new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero));
         fixture.ConfigureSuccessfulCommands(book);
         fixture.EmbeddingGenerator
-            .Setup(generator => generator.GenerateAsync("abcd", CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync("abcd", MagicLibraryTelemetry.IndexingOperation, CancellationToken.None))
             .Returns(Task.FromException<IReadOnlyList<float>>(
                 new InvalidOperationException("first chunk failed")));
         fixture.EmbeddingGenerator
-            .Setup(generator => generator.GenerateAsync("ij", CancellationToken.None))
+            .Setup(generator => generator.GenerateAsync("ij", MagicLibraryTelemetry.IndexingOperation, CancellationToken.None))
             .Returns(Task.FromException<IReadOnlyList<float>>(
                 new InvalidOperationException("last chunk failed")));
         ReplaceDocumentChunksCommand? replacedChunks = null;
@@ -769,6 +771,7 @@ public sealed class BookIndexingScenarioTests
         fixture.EmbeddingGenerator.Verify(
             generator => generator.GenerateAsync(
                 It.IsAny<string>(),
+                MagicLibraryTelemetry.IndexingOperation,
                 CancellationToken.None),
             Times.Exactly(2));
         fixture.Sender.Verify(
@@ -803,7 +806,8 @@ public sealed class BookIndexingScenarioTests
             EmbeddingGenerator
                 .Setup(generator => generator.GenerateAsync(
                     It.IsAny<string>(),
-                    It.IsAny<CancellationToken>()))
+                    MagicLibraryTelemetry.IndexingOperation,
+                It.IsAny<CancellationToken>()))
                 .ReturnsAsync((IReadOnlyList<float>)[1f, 2f]);
             KeywordExtractor
                 .Setup(extractor => extractor.ExtractAsync(

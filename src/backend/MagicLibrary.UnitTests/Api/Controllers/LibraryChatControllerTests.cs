@@ -157,8 +157,7 @@ public sealed class LibraryChatControllerTests
     public LibraryChatControllerTests()
     {
         Controller = new LibraryChatController(
-            Orchestrator.Object,
-            NullLogger<LibraryChatController>.Instance)
+            Orchestrator.Object)
         {
             ControllerContext = new ControllerContext
             {

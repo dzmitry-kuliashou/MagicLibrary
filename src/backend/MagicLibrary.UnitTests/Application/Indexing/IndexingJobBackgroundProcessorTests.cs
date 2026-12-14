@@ -62,6 +62,7 @@ public sealed class IndexingJobBackgroundProcessorTests
             return indexingJobReadRepository.Object;
         });
         services.AddScoped<IndexingScenarioFactory>();
+        services.AddLogging();
         services.AddScoped<IndexingWorker>();
         services.AddScoped<ISender>(_ => sender.Object);
         await using var serviceProvider = services.BuildServiceProvider();
